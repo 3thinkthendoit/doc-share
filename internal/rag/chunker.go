@@ -36,10 +36,16 @@ func ChunkMarkdown(content string) []Chunk {
 			return
 		}
 		body := strings.Trim(strings.Join(buf, "\n\n"), "\n")
-		buf, bufRunes = nil, 0
 		if utf8.RuneCountInString(body) < MinChunkRunes {
+			// 过短的节不单独成块，但内容不能丢（「待补充」「见下文」、纯链接行也要能被检索到）：
+			// 有上一块则追加到末块；处于文档开头则保留 buf，随下一节一起成块
+			if n := len(chunks); n > 0 {
+				chunks[n-1].Text += "\n\n" + body
+				buf, bufRunes = nil, 0
+			}
 			return
 		}
+		buf, bufRunes = nil, 0
 		chunks = append(chunks, slide(body, heading())...)
 	}
 

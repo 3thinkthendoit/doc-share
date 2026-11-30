@@ -141,7 +141,12 @@ func Run(s *Syncer) {
 		return
 	}
 	s.startWorkers()
+	loggedWait := false
 	for !s.emb.Configured() {
+		if !loggedWait {
+			log.Printf("[rag] 默认 LLM 配置未填写 embedding_model，RAG 未启用（配置后 ≤30s 自动开始）")
+			loggedWait = true
+		}
 		select {
 		case <-s.stop:
 			return

@@ -50,7 +50,6 @@ type SearchConfig struct {
 
 	// 以下仅 PostgreSQL 生效
 	PGFTS          bool `yaml:"pg_fts"`           // 启用 PG 原生全文检索（需 zhparser 扩展）；扩展缺失时自动降级
-	EmbeddingDim   int  `yaml:"embedding_dim"`    // 向量维度，须与 embedding 模型一致；<=0 时用默认值 1536
 	RAGSyncMinutes int  `yaml:"rag_sync_minutes"` // 向量索引增量同步间隔（分钟），<=0 时用默认值
 	RAGWorkers     int  `yaml:"rag_workers"`      // 向量化并发 worker 数，<=0 时用默认值
 }
@@ -302,9 +301,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Search.SyncMinutes <= 0 {
 		c.Search.SyncMinutes = 5
-	}
-	if c.Search.EmbeddingDim <= 0 {
-		c.Search.EmbeddingDim = 1536
 	}
 	if c.Search.RAGSyncMinutes <= 0 {
 		c.Search.RAGSyncMinutes = 5

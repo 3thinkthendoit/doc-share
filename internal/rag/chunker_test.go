@@ -53,12 +53,23 @@ func TestChunkMarkdownLongParagraphOverlap(t *testing.T) {
 	}
 }
 
-func TestChunkMarkdownSkipsTiny(t *testing.T) {
-	if got := ChunkMarkdown(""); len(got) != 0 {
-		t.Fatalf("空内容不应产块: %d", len(got))
-	}
+func TestChunkMarkdownShortSectionMerges(t *testing.T) {
+	// 整篇只有标题 + 过短正文：没有可并入的块，保持不产块
 	if got := ChunkMarkdown("# 标题\n\n短"); len(got) != 0 {
 		t.Fatalf("过短正文不应单独成块: %d", len(got))
+	}
+	// 标题下的短节要并入上一块，内容不能丢
+	got := ChunkMarkdown("# 文档\n\n## 第一节\n\n" + strings.Repeat("正文内容足够长。", 6) + "\n\n## 第二节\n\n待补充")
+	if len(got) != 1 {
+		t.Fatalf("短节应并入上一块，实际 %d 块", len(got))
+	}
+	if !strings.Contains(got[0].Text, "待补充") {
+		t.Fatalf("短节内容丢失: %q", got[0].Text)
+	}
+	// 文档开头的短正文没有上一块，随下一节一起成块
+	got = ChunkMarkdown("# 文档\n\n## 前言\n\n短\n\n## 正文\n\n" + strings.Repeat("正文内容足够长。", 6))
+	if len(got) != 1 || !strings.Contains(got[0].Text, "短") {
+		t.Fatalf("开头短节应随下一节成块: %d 块", len(got))
 	}
 }
 
