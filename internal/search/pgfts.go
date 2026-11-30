@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync/atomic"
 
 	"gorm.io/gorm"
@@ -34,6 +35,14 @@ var errNotApplicable = errors.New("pgfts: 查询为空")
 
 func newPGFTS(db *gorm.DB) *pgFTS { return &pgFTS{db: db} }
 
+// pgQuoteIdent 以双引号包裹 PostgreSQL 标识符，内部引号翻倍；空串不会被包裹（调用方须自行判空）。
+func pgQuoteIdent(s string) string {
+	if s == "" {
+		return ""
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
 // Start 建列、触发器、GIN 索引并回填存量数据。应在后台 goroutine 中执行，不阻塞启动；
 // 任一步失败仅记录日志并保持未就绪（降级 LIKE）。
 func (f *pgFTS) Start() {
@@ -54,13 +63,17 @@ func (f *pgFTS) Ready() bool { return f != nil && f.ready.Load() }
 
 // init 幂等执行 DDL。CONCURRENTLY 建索引不阻塞写入，但要求不在事务内（db.Exec 为自动提交）。
 func (f *pgFTS) init() error {
-	var exists bool
-	if err := f.db.Raw("SELECT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = ?)", ftsConfig).Scan(&exists).Error; err != nil {
+	// 配置由 initPostgres 以不带 schema 的名字创建，落在当时的 search_path（通常是 public），
+	// 不一定在 pg_catalog。按实际 schema 解析出限定名，触发器与查询必须引用同一个对象。
+	var schema string
+	if err := f.db.Raw("SELECT cfgnamespace::regnamespace::text FROM pg_ts_config WHERE cfgname = ?", ftsConfig).
+		Scan(&schema).Error; err != nil {
 		return err
 	}
-	if !exists {
+	if schema == "" {
 		return fmt.Errorf("text search configuration %q 不存在（需 zhparser 扩展，由启动迁移创建）", ftsConfig)
 	}
+	qualified := pgQuoteIdent(schema) + "." + pgQuoteIdent(ftsConfig)
 	steps := []string{
 		// 不进 AutoMigrate：MySQL / SQLite 没有 tsvector 类型
 		"ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_tsv tsvector",
@@ -68,7 +81,7 @@ func (f *pgFTS) init() error {
 		"DROP TRIGGER IF EXISTS trg_documents_tsv ON documents",
 		"CREATE TRIGGER trg_documents_tsv BEFORE INSERT OR UPDATE OF title, content, type ON documents " +
 			"FOR EACH ROW WHEN (NEW.type = 'markdown') " +
-			"EXECUTE FUNCTION tsvector_update_trigger(content_tsv, 'pg_catalog." + ftsConfig + "', title, content)",
+			"EXECUTE FUNCTION tsvector_update_trigger(content_tsv, '" + qualified + "', title, content)",
 		// markdown 改成其他类型时清掉旧向量，否则残留的词会让该文档继续被全文命中
 		"CREATE OR REPLACE FUNCTION doc_share_clear_tsv() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.content_tsv := NULL; RETURN NEW; END $$",
 		"DROP TRIGGER IF EXISTS trg_documents_tsv_clear ON documents",
