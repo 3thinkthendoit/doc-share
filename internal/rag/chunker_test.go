@@ -1,0 +1,94 @@
+package rag
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestChunkMarkdownHeadingAware(t *testing.T) {
+	doc := "# 总标题\n\nintro\n\n## 一章\n\n" + strings.Repeat("甲", 300) +
+		"\n\n### 小节\n\n" + strings.Repeat("乙", 300) + "\n\n## 二章\n\n" + strings.Repeat("丙", 300)
+	chunks := ChunkMarkdown(doc)
+	if len(chunks) < 3 {
+		t.Fatalf("应按标题切出至少 3 块，实际 %d", len(chunks))
+	}
+	var found bool
+	for i, c := range chunks {
+		if c.Index != i {
+			t.Fatalf("Index 应连续: %d != %d", c.Index, i)
+		}
+		if !strings.HasPrefix(c.Text, c.Heading+"\n") {
+			t.Fatalf("块 %d 应以标题路径开头: %q", i, c.Text[:20])
+		}
+		if c.Heading == "总标题 > 一章 > 小节" && strings.Contains(c.Text, "乙") {
+			found = true
+		}
+		if strings.Contains(c.Text, "乙") && strings.Contains(c.Text, "丙") {
+			t.Fatal("不同章节不应混在同一块")
+		}
+	}
+	if !found {
+		t.Fatal("三级标题路径应为「总标题 > 一章 > 小节」")
+	}
+}
+
+func TestChunkMarkdownLongParagraphOverlap(t *testing.T) {
+	body := strings.Repeat("一二三四五六七八九十。", 300) // 3000 字无标题
+	chunks := ChunkMarkdown(body)
+	if len(chunks) < 3 {
+		t.Fatalf("长段落应切成多块，实际 %d", len(chunks))
+	}
+	for i, c := range chunks {
+		if n := utf8.RuneCountInString(c.Text); n > chunkTarget+10 {
+			t.Fatalf("块 %d 超长: %d", i, n)
+		}
+	}
+	// 相邻块有重叠：后一块开头应出现在前一块尾部
+	for i := 1; i < len(chunks); i++ {
+		head := string([]rune(chunks[i].Text)[:20])
+		if !strings.Contains(chunks[i-1].Text, head) {
+			t.Fatalf("块 %d 与前一块应重叠", i)
+		}
+	}
+}
+
+func TestChunkMarkdownSkipsTiny(t *testing.T) {
+	if got := ChunkMarkdown(""); len(got) != 0 {
+		t.Fatalf("空内容不应产块: %d", len(got))
+	}
+	if got := ChunkMarkdown("# 标题\n\n短"); len(got) != 0 {
+		t.Fatalf("过短正文不应单独成块: %d", len(got))
+	}
+}
+
+func TestRRF(t *testing.T) {
+	// 两路都命中 id=1，应排第一；只在一路出现的靠后；topK 截断
+	got := RRF([][]uint{{2, 1, 3}, {1, 4}}, 60, 10)
+	if len(got) != 4 || got[0] != 1 {
+		t.Fatalf("RRF 结果错误: %v", got)
+	}
+	if got := RRF([][]uint{{5, 6, 7}}, 60, 2); len(got) != 2 || got[0] != 5 {
+		t.Fatalf("topK 截断错误: %v", got)
+	}
+	if got := RRF(nil, 60, 5); len(got) != 0 {
+		t.Fatalf("空输入应为空: %v", got)
+	}
+}
+
+func TestSnippet(t *testing.T) {
+	s := Snippet("标题\n\n"+strings.Repeat("字", maxSnippet+50), "标题")
+	if strings.HasPrefix(s, "标题") {
+		t.Fatal("应去掉标题前缀行")
+	}
+	if utf8.RuneCountInString(s) > maxSnippet+3 || !strings.HasSuffix(s, "…") {
+		t.Fatalf("应按 rune 截断并加省略号: len=%d", utf8.RuneCountInString(s))
+	}
+	if got := Snippet("  多个   空白\n换行  ", ""); got != "多个 空白 换行" {
+		t.Fatalf("空白应压缩: %q", got)
+	}
+	// 首行与 heading 不同（无标题的块）：不得误删正文首行
+	if got := Snippet("正文首行\n后续", ""); !strings.HasPrefix(got, "正文首行") {
+		t.Fatalf("无标题块不应剥首行: %q", got)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"doc-share/internal/database"
 	"doc-share/internal/middleware"
 	"doc-share/internal/model"
 	"doc-share/internal/search"
@@ -1488,9 +1489,10 @@ func detectEmbedTags(db *gorm.DB, docs []model.Document) map[uint][]string {
 	}
 	mark := func(lang, tag string) {
 		var hit []uint
-		// 只取 id：LIKE 在服务端过滤，避免 SELECT content
+		// 只取 id：LIKE/ILIKE 在服务端过滤，避免 SELECT content
+		op := database.LikeOp(db)
 		db.Model(&model.Document{}).
-			Where("id IN ? AND (content LIKE ? OR content LIKE ?)", ids, "```"+lang+"%", "%\n```"+lang+"%").
+			Where("id IN ? AND (content "+op+" ? OR content "+op+" ?)", ids, "```"+lang+"%", "%\n```"+lang+"%").
 			Pluck("id", &hit)
 		for _, id := range hit {
 			out[id] = append(out[id], tag)

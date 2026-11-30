@@ -163,7 +163,7 @@ type Document struct {
 	Version string `gorm:"size:32;not null;default:''" json:"version"` // 业务版本号，由系统自动派生 v1.0.N（N = ContentVersion），列表「版本」列展示
 	Slug    string `gorm:"size:32;uniqueIndex;not null" json:"slug"`
 	Type    string `gorm:"size:16;not null;default:markdown" json:"type"` // markdown | html
-	Content string `gorm:"type:longtext" json:"content"`
+	Content string `json:"content"` // 不指定 type：MySQL→longtext，PG→text
 	// ContentVersion 乐观锁版本：每次内容落库原子 +1（见 ShareSaveContent / UpdateDoc）。
 	// 客户端保存时携带 base_version，与服务端不一致返回 409，防止并发编辑互相覆盖
 	ContentVersion int64     `gorm:"not null;default:0" json:"content_version"`
@@ -209,7 +209,7 @@ type DocTemplate struct {
 	ID         uint      `gorm:"primaryKey" json:"id"`
 	Name       string    `gorm:"size:100;not null" json:"name"`
 	Type       string    `gorm:"size:16;not null;default:markdown" json:"type"` // markdown / mindmap / board / drawio
-	Content    string    `gorm:"type:longtext" json:"content"`
+	Content    string    `json:"content"` // 不指定 type：MySQL→longtext，PG→text
 	OwnerID    uint      `gorm:"index;not null" json:"owner_id"`
 	Owner      User      `gorm:"foreignKey:OwnerID" json:"owner,omitempty"`
 	ProjectID  uint      `gorm:"index;not null;default:0" json:"project_id"` // 0=个人私有
@@ -312,7 +312,7 @@ type DocumentRevision struct {
 	DocumentID uint   `gorm:"index;not null" json:"document_id"`
 	EditorID   uint   `gorm:"not null;default:0" json:"editor_id"` // 0=系统
 	EditorName string `gorm:"size:64" json:"editor_name"`
-	Content    string `gorm:"type:longtext" json:"content"`
+	Content    string `json:"content"` // 不指定 type：MySQL→longtext，PG→text（PG 无 longtext 类型）
 	// Label 作者手工打的版本标签（如 v1.0.1）；空 = 未发版的自动快照。
 	// 同文档内不重复由 LabelRevision 应用层校验：空标签允许多条，故不能建唯一索引
 	Label string `gorm:"size:32;not null;default:''" json:"label"`

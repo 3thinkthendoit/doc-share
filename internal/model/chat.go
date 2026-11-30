@@ -29,7 +29,7 @@ type ChatMessage struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
 	SessionID uint      `gorm:"index;not null" json:"session_id"`
 	Role      string    `gorm:"size:16;not null" json:"role"`
-	Content   string    `gorm:"type:longtext" json:"content"`
+	Content   string    `json:"content"` // 不指定 type：MySQL→longtext，PG→text
 	CreatedAt time.Time `json:"created_at"`
 }
 

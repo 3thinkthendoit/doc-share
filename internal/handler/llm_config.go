@@ -61,12 +61,13 @@ func llmConfigFromRow(row model.LLMConfig) llm.Config {
 }
 
 type llmConfigReq struct {
-	Name        string `json:"name"`
-	BaseURL     string `json:"base_url"`
-	APIKey      string `json:"api_key"`
-	Model       string `json:"model"`
-	Temperature string `json:"temperature"`
-	IsDefault   bool   `json:"is_default"`
+	Name           string `json:"name"`
+	BaseURL        string `json:"base_url"`
+	APIKey         string `json:"api_key"`
+	Model          string `json:"model"`
+	EmbeddingModel string `json:"embedding_model"` // 可选；填写后该配置作为默认时启用知识库 RAG
+	Temperature    string `json:"temperature"`
+	IsDefault      bool   `json:"is_default"`
 }
 
 func parseLLMConfigReq(req llmConfigReq, keepAPIKey string) (model.LLMConfig, string) {
@@ -88,6 +89,10 @@ func parseLLMConfigReq(req llmConfigReq, keepAPIKey string) (model.LLMConfig, st
 	if len(modelName) > 128 {
 		return model.LLMConfig{}, "模型名过长（≤128 字符）"
 	}
+	emb := strings.TrimSpace(req.EmbeddingModel)
+	if len(emb) > 128 {
+		return model.LLMConfig{}, "向量模型名过长（≤128 字符）"
+	}
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
 		apiKey = keepAPIKey
@@ -104,12 +109,13 @@ func parseLLMConfigReq(req llmConfigReq, keepAPIKey string) (model.LLMConfig, st
 		temp = strconv.FormatFloat(t, 'f', -1, 64)
 	}
 	return model.LLMConfig{
-		Name:        name,
-		BaseURL:     baseURL,
-		APIKey:      apiKey,
-		Model:       modelName,
-		Temperature: temp,
-		IsDefault:   req.IsDefault,
+		Name:           name,
+		BaseURL:        baseURL,
+		APIKey:         apiKey,
+		Model:          modelName,
+		EmbeddingModel: emb,
+		Temperature:    temp,
+		IsDefault:      req.IsDefault,
 	}, ""
 }
 
@@ -190,6 +196,7 @@ func (a *App) UpdateLLMConfig(c *gin.Context) {
 		row.BaseURL = next.BaseURL
 		row.APIKey = next.APIKey
 		row.Model = next.Model
+		row.EmbeddingModel = next.EmbeddingModel
 		row.Temperature = next.Temperature
 		row.IsDefault = next.IsDefault
 		row.DefaultMark = model.LLMDefaultMark(next.IsDefault)
@@ -267,11 +274,12 @@ func (a *App) SetDefaultLLMConfig(c *gin.Context) {
 }
 
 type llmTestReq struct {
-	ID          uint   `json:"id"`
-	BaseURL     string `json:"base_url"`
-	APIKey      string `json:"api_key"`
-	Model       string `json:"model"`
-	Temperature string `json:"temperature"`
+	ID             uint   `json:"id"`
+	BaseURL        string `json:"base_url"`
+	APIKey         string `json:"api_key"`
+	Model          string `json:"model"`
+	EmbeddingModel string `json:"embedding_model"`
+	Temperature    string `json:"temperature"`
 }
 
 // assembleTestLLM 组装连通性测试配置。
@@ -325,6 +333,20 @@ func (a *App) TestLLMConfig(c *gin.Context) {
 	cfg, errmsg := assembleTestLLM(req, row)
 	if errmsg != "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errmsg})
+		return
+	}
+	// 填写了向量模型：改为验证 /embeddings 可用（LLM 配置与向量模型共用同一接口地址与 Key）
+	if emb := strings.TrimSpace(req.EmbeddingModel); emb != "" {
+		if len(emb) > 128 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "向量模型名过长（≤128 字符）"})
+			return
+		}
+		vecs, err := cfg.Embed(c.Request.Context(), emb, []string{"连通性测试"})
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "dim": len(vecs[0])})
 		return
 	}
 	if err := cfg.Ping(c.Request.Context()); err != nil {

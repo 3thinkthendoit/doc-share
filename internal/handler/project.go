@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"doc-share/internal/database"
 	"doc-share/internal/middleware"
 	"doc-share/internal/model"
 
@@ -46,12 +47,13 @@ func (a *App) ProjectsPage(c *gin.Context) {
 	}
 	// 名称模糊筛选
 	if q != "" {
-		tx = tx.Where("name LIKE ?", "%"+q+"%")
+		tx = tx.Where("name "+database.LikeOp(a.DB)+" ?", "%"+q+"%")
 	}
 	// 拥有者筛选（用户名/昵称模糊）
 	if owner != "" {
 		like := "%" + owner + "%"
-		tx = tx.Where("owner_id IN (SELECT id FROM users WHERE username LIKE ? OR nickname LIKE ?)", like, like)
+		op := database.LikeOp(a.DB)
+		tx = tx.Where("owner_id IN (SELECT id FROM users WHERE username "+op+" ? OR nickname "+op+" ?)", like, like)
 	}
 	// 关联范围：我拥有的 / 我参与的（他人项目）
 	if user != nil && scope == "mine" {
@@ -348,7 +350,8 @@ func (a *App) UserOptions(c *gin.Context) {
 	if q != "" {
 		like := "%" + q + "%"
 		var us []model.User
-		a.DB.Where("status = ? AND (username LIKE ? OR nickname LIKE ?)", model.StatusEnabled, like, like).
+		op := database.LikeOp(a.DB)
+		a.DB.Where("status = ? AND (username "+op+" ? OR nickname "+op+" ?)", model.StatusEnabled, like, like).
 			Order("username asc").Limit(20).Find(&us)
 		for _, u := range us {
 			out = append(out, gin.H{"id": u.ID, "username": u.Username, "nickname": u.DisplayName()})
@@ -399,7 +402,8 @@ func (a *App) ProjectMemberOptions(c *gin.Context) {
 	}
 	if q != "" {
 		like := "%" + q + "%"
-		tx = tx.Where("username LIKE ? OR nickname LIKE ?", like, like)
+		op := database.LikeOp(a.DB)
+		tx = tx.Where("username "+op+" ? OR nickname "+op+" ?", like, like)
 	}
 	var us []model.User
 	// 转让弹窗按完整列表展示；项目成员通常不多，放宽到 200，避免静默截断

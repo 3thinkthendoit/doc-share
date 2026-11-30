@@ -5,17 +5,19 @@
 //   - MySQL 是访问控制的真相源，ES 只是文本检索加速器。因此本包对外只产出
 //     「有序的文档 ID + 总数」，调用方拿到 ID 后必须回表并再套一次 ScopeQuery
 //     做权限兜底（见 handler 的 hydration），即使 ES 权限副本过期也绝不越权泄露。
-//   - ES 未配置 / 连接失败 / 超时 / 查询报错时自动降级为 MySQL LIKE 搜索；
+//   - ES 未配置 / 连接失败 / 超时 / 查询报错时自动降级为关系库搜索（PG 全文 → LIKE）；
 //     ES 合法返回 0 条即如实返回 0 条（不因空结果降级，避免掩盖索引缺失）。
 package search
 
 import (
+	"errors"
 	"log"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
 
 	"doc-share/internal/config"
+	"doc-share/internal/database"
 	"doc-share/internal/model"
 
 	"gorm.io/gorm"
@@ -60,23 +62,29 @@ func (p Params) size() int {
 	return p.Size
 }
 
-// Service 文档搜索服务：内部持有 MySQL 与（可选的）ES 两个后端，对外暴露统一的
+// Service 文档搜索服务：内部持有关系库与（可选的）ES / PG 全文两个后端，对外暴露统一的
 // Count / Page / ScopeQuery。所有搜索请求经此收敛，天然实现「三处同一套逻辑」。
+// 查询降级链：ES → PG 全文（zhparser）→ LIKE / ILIKE。
 type Service struct {
 	db  *gorm.DB
-	es  *ESClient // nil 表示未启用 ES，仅走 MySQL
+	es  *ESClient // nil 表示未启用 ES
+	fts *pgFTS    // nil 表示未启用 PG 全文（非 PG 库或 search.pg_fts=false）
 	cfg config.SearchConfig
 
-	ready atomic.Bool // ES 索引是否已全量就绪：首次全量同步成功前为 false，Count/Page 一律走 MySQL
+	ready atomic.Bool // ES 索引是否已全量就绪：首次全量同步成功前为 false，Count/Page 一律走关系库
 
 	sync *Syncer // ES 数据同步器（未启用 ES 时为 no-op）
 }
 
-// New 构造搜索服务。cfg.ESURL 非空时初始化 ES 客户端（惰性建索引，不阻塞启动）。
+// New 构造搜索服务。cfg.ESURL 非空时初始化 ES 客户端（惰性建索引，不阻塞启动）；
+// cfg.PGFTS 且底层数据库为 PostgreSQL 时启用 PG 全文后端。
 func New(cfg config.SearchConfig, db *gorm.DB) *Service {
 	s := &Service{db: db, cfg: cfg}
 	if cfg.ESURL != "" {
 		s.es = newESClient(cfg)
+	}
+	if cfg.PGFTS && database.IsPostgres(db) {
+		s.fts = newPGFTS(db)
 	}
 	s.sync = &Syncer{svc: s}
 	return s
@@ -85,18 +93,45 @@ func New(cfg config.SearchConfig, db *gorm.DB) *Service {
 // ESEnabled 报告是否配置了 ES 后端（供启动日志与诊断用）。
 func (s *Service) ESEnabled() bool { return s.es != nil }
 
+// PGFTSEnabled 报告是否配置了 PG 全文后端；PGFTSReady 报告其是否已完成回填可接管查询。
+func (s *Service) PGFTSEnabled() bool { return s.fts != nil }
+func (s *Service) PGFTSReady() bool   { return s.fts.Ready() }
+
+// ftsPage 走 PG 全文取一页 ID；不可用（未启用 / 未就绪 / 空查询 / 报错）时返回 nil, nil 让调用方降级。
+func (s *Service) ftsPage(p Params) ([]uint, error) {
+	if !s.fts.Ready() {
+		return nil, nil
+	}
+	ids, err := s.fts.Page(s.ScopeQuery(p), p.Query, p.orderCol(), p.Offset, p.size())
+	if err != nil {
+		if errors.Is(err, errNotApplicable) {
+			return nil, nil
+		}
+		log.Printf("[search] PG 全文搜索失败，降级 LIKE: %v", err)
+		return nil, nil
+	}
+	return ids, nil
+}
+
 // setReady / isReady 控制「ES 是否已就绪可接管查询」：仅当首次全量同步成功后置位，
 // 避免启动窗口期（索引半量）把文档列表绑定到 ES 新鲜度上。
 func (s *Service) setReady(v bool) { s.ready.Store(v) }
 func (s *Service) isReady() bool   { return s.ready.Load() }
 
-// Count 返回命中总数：仅当 ES 已就绪时优先 ES，未配置/未就绪/报错时降级 MySQL。
+// Count 返回命中总数：ES 就绪优先 ES，其次 PG 全文，最后 LIKE / ILIKE；任一后端报错即降级。
 func (s *Service) Count(p Params) (int64, error) {
 	if s.es != nil && s.ready.Load() {
 		if n, err := s.es.Count(p); err == nil {
 			return n, nil
 		} else {
-			log.Printf("[search] ES 统计失败，降级 MySQL: %v", err)
+			log.Printf("[search] ES 统计失败，降级关系库: %v", err)
+		}
+	}
+	if s.fts.Ready() {
+		if n, err := s.fts.Count(s.ScopeQuery(p), p.Query); err == nil {
+			return n, nil
+		} else if !errors.Is(err, errNotApplicable) {
+			log.Printf("[search] PG 全文统计失败，降级 LIKE: %v", err)
 		}
 	}
 	tx := applyQuery(s.ScopeQuery(p), p.Query)
@@ -114,23 +149,26 @@ func (s *Service) Page(p Params) ([]uint, error) {
 		if ids, err := s.es.Search(p); err == nil {
 			return ids, nil
 		} else {
-			log.Printf("[search] ES 搜索失败，降级 MySQL: %v", err)
+			log.Printf("[search] ES 搜索失败，降级关系库: %v", err)
 		}
+	}
+	if ids, _ := s.ftsPage(p); ids != nil {
+		return ids, nil
 	}
 	return s.mysqlPage(p)
 }
 
 // PageWithHighlight 与 Page 相同，但额外返回每篇的正文高亮片段（占位标记形式）。
-// ES 路径用 ES 高亮；MySQL 降级在本地从正文切命中窗口，保证展示效果后端无关。
+// ES 路径用 ES 高亮；PG 全文 / LIKE 路径在本地从正文切命中窗口，保证展示效果后端无关。
 func (s *Service) PageWithHighlight(p Params) ([]uint, map[uint]string, error) {
 	if s.es != nil && s.ready.Load() {
 		if ids, hl, err := s.es.SearchWithHighlight(p); err == nil {
 			return ids, hl, nil
 		} else {
-			log.Printf("[search] ES 搜索失败，降级 MySQL: %v", err)
+			log.Printf("[search] ES 搜索失败，降级关系库: %v", err)
 		}
 	}
-	ids, err := s.mysqlPage(p)
+	ids, err := s.Page(p)
 	if err != nil || len(ids) == 0 || strings.TrimSpace(p.Query) == "" {
 		return ids, nil, err
 	}
@@ -258,7 +296,9 @@ func applyQuery(tx *gorm.DB, q string) *gorm.DB {
 		return tx
 	}
 	like := "%" + q + "%"
-	return tx.Where("title LIKE ? OR slug LIKE ?", like, like)
+	// PostgreSQL 的 LIKE 区分大小写，用 ILIKE 与 MySQL 的 ci 排序规则行为对齐
+	op := database.LikeOp(tx)
+	return tx.Where("title "+op+" ? OR slug "+op+" ?", like, like)
 }
 
 // Reindex 把单篇文档同步进 ES（软删文档也会带上 deleted 标记，供回收站视图搜索）。
@@ -280,10 +320,34 @@ func (s *Service) Deindex(id uint) {
 
 // StartSync 启动后台同步：先全量同步一次（bootstrap 存量数据），之后按 cfg.SyncMinutes
 // 增量兜底（捕获写时双写漏网、软删/恢复等）。未启用 ES 时为 no-op。
+// 启用 PG 全文时同时后台建列 / 触发器 / 索引并回填存量，不阻塞启动。
 func (s *Service) StartSync() {
+	if s.fts != nil {
+		go s.fts.Start()
+	}
 	if s.es == nil {
-		log.Printf("[search] 未配置 ES（search.es_url 为空），文档搜索使用 MySQL LIKE")
+		if s.fts != nil {
+			log.Printf("[search] 未配置 ES（search.es_url 为空），文档搜索使用 PG 全文（就绪前降级 LIKE）")
+		} else {
+			log.Printf("[search] 未配置 ES（search.es_url 为空），文档搜索使用 LIKE / ILIKE")
+		}
 		return
 	}
 	s.sync.Start()
+}
+
+// FTSIDs 直接走 PG 全文取 topK 文档 ID（相关度序），供 RAG 混合召回的全文腿复用，
+// 不另写一份 tsvector SQL。未启用 / 未就绪 / 空查询返回 nil, nil；权限范围仍由 ScopeQuery 带入。
+func (s *Service) FTSIDs(p Params, topK int) ([]uint, error) {
+	if !s.fts.Ready() {
+		return nil, nil
+	}
+	ids, err := s.fts.Page(s.ScopeQuery(p), p.Query, p.orderCol(), 0, topK)
+	if err != nil {
+		if errors.Is(err, errNotApplicable) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return ids, nil
 }

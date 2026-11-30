@@ -24,6 +24,7 @@ import (
 	"unicode"
 
 	"doc-share/internal/config"
+	"doc-share/internal/database"
 	"doc-share/internal/model"
 
 	"github.com/gin-gonic/gin"
@@ -658,7 +659,7 @@ func (a *App) allocOAuthUsernameTx(db *gorm.DB, base string) (string, error) {
 	candidate := base
 	for i := 0; i < 50; i++ {
 		var n int64
-		if err := db.Model(&model.User{}).Where("username = ?", candidate).Count(&n).Error; err != nil {
+		if err := db.Model(&model.User{}).Where(database.EqCI(db, "username"), candidate).Count(&n).Error; err != nil {
 			return "", errors.New("创建账号失败")
 		}
 		if n == 0 {

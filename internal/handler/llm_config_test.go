@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"doc-share/internal/model"
@@ -95,6 +96,53 @@ func TestLLMConfigJSONOmitsAPIKey(t *testing.T) {
 	var rows []model.LLMConfig
 	if err := a.DB.Find(&rows).Error; err != nil || len(rows) != 1 || rows[0].APIKey != "sk-secret" || !rows[0].IsDefault {
 		t.Fatalf("stored=%+v err=%v", rows, err)
+	}
+}
+
+// TestLLMConfigEmbeddingModel embedding_model 随创建/编辑保存、超长被拒；连通性测试改走 /embeddings。
+func TestLLMConfigEmbeddingModel(t *testing.T) {
+	a := newLLMApp(t)
+	w := callLLM(a, http.MethodPost, "", map[string]any{
+		"name": "OpenAI", "base_url": "https://api.example", "api_key": "k", "model": "gpt-4o",
+		"embedding_model": " text-embedding-3-small ",
+	}, a.CreateLLMConfig)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create %d %s", w.Code, w.Body.String())
+	}
+	var row model.LLMConfig
+	if err := a.DB.First(&row).Error; err != nil || row.EmbeddingModel != "text-embedding-3-small" {
+		t.Fatalf("embedding_model 未保存: %+v err=%v", row, err)
+	}
+	w = callLLM(a, http.MethodPut, "1", map[string]any{
+		"name": "OpenAI", "base_url": "https://api.example", "model": "gpt-4o",
+		"embedding_model": strings.Repeat("x", 129),
+	}, a.UpdateLLMConfig)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("超长向量模型名应 400: %d %s", w.Code, w.Body.String())
+	}
+	w = callLLM(a, http.MethodPut, "1", map[string]any{
+		"name": "OpenAI", "base_url": "https://api.example", "model": "gpt-4o",
+	}, a.UpdateLLMConfig)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update %d %s", w.Code, w.Body.String())
+	}
+	if err := a.DB.First(&row).Error; err != nil || row.EmbeddingModel != "" {
+		t.Fatalf("编辑时留空应清除 embedding_model: %+v", row)
+	}
+
+	// 填写 embedding_model 时测试接口应请求 /embeddings 并返回维度，而不是 /chat/completions
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" {
+			t.Errorf("应请求 /v1/embeddings，实际 %s", r.URL.Path)
+		}
+		_, _ = rw.Write([]byte(`{"data":[{"embedding":[0.1,0.2,0.3],"index":0}]}`))
+	}))
+	defer srv.Close()
+	w = callLLM(a, http.MethodPost, "", map[string]any{
+		"base_url": srv.URL + "/v1", "api_key": "k", "model": "gpt-4o", "embedding_model": "text-embedding-3-small",
+	}, a.TestLLMConfig)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"dim":3`) {
+		t.Fatalf("embedding 测试应返回维度: %d %s", w.Code, w.Body.String())
 	}
 }
 

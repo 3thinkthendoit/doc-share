@@ -13,48 +13,21 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
 // Init 连接数据库、执行迁移并种子管理员账号
 func Init(cfg *config.Config) (*gorm.DB, error) {
-	level := logger.Warn
-	if cfg.Database.ShowLog {
-		level = logger.Info
-	}
-
-	db, err := gorm.Open(mysql.Open(cfg.Database.DSN), &gorm.Config{
-		Logger: logger.Default.LogMode(level),
-		// 翻译驱动错误（如唯一键冲突 → gorm.ErrDuplicatedKey），供业务层精确归因
-		TranslateError: true,
-		// 不建数据库外键：project_id/category_id 用 0 表示未分组，与 FK 冲突；
-		// 引用完整性由应用层 validProjectRef/validCategoryRef 校验保证
-		DisableForeignKeyConstraintWhenMigrating: true,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("connect mysql: %w", err)
-	}
-
-	sqlDB, err := db.DB()
+	db, err := Open(&cfg.Database)
 	if err != nil {
 		return nil, err
 	}
-	sqlDB.SetMaxOpenConns(cfg.Database.MaxOpenConn)
-	sqlDB.SetMaxIdleConns(cfg.Database.MaxIdleConn)
-	// 避免空闲连接超过 MySQL wait_timeout 后仍被复用导致偶发握手失败
-	sqlDB.SetConnMaxLifetime(time.Hour)
-	sqlDB.SetConnMaxIdleTime(10 * time.Minute)
 
-	if err := db.AutoMigrate(&model.User{}, &model.Project{}, &model.Category{}, &model.ApiKey{}, &model.Document{}, &model.Share{}, &model.ProjectShare{}, &model.ShareAccessRequest{}, &model.SystemSetting{},
-		&model.DocumentRevision{}, &model.Comment{}, &model.DocumentVisitor{}, &model.ProjectMember{}, &model.Message{}, &model.DocTemplate{},
-		&model.ChatSession{}, &model.ChatMessage{}, &model.ChatSkill{}, &model.LLMConfig{}, &model.OpenAPINonce{}, &model.OAuthIdentity{},
-		&model.OAuthClient{}, &model.OAuthCode{}, &model.OAuthConsent{}, &model.OAuthRefreshToken{}); err != nil {
-		return nil, fmt.Errorf("auto migrate: %w", err)
-	}
-
-	if err := dropLegacyIndexes(db); err != nil {
-		log.Printf("[migrate] 清理旧索引失败（可手动处理）: %v", err)
+	if err := Migrate(db); err != nil {
+		return nil, err
 	}
 
 	// 回填失败则中断启动：聊天已不再读 system_settings 的 llm_*，漏迁会表现为「未配置」。
@@ -87,20 +60,89 @@ func Init(cfg *config.Config) (*gorm.DB, error) {
 	return db, nil
 }
 
+// Open 按 database.driver（或 DSN 形态）连接 MySQL / PostgreSQL。
+func Open(cfg *config.DatabaseConfig) (*gorm.DB, error) {
+	level := logger.Warn
+	if cfg.ShowLog {
+		level = logger.Info
+	}
+	gormCfg := &gorm.Config{
+		Logger: logger.Default.LogMode(level),
+		// 翻译驱动错误（如唯一键冲突 → gorm.ErrDuplicatedKey），供业务层精确归因
+		TranslateError: true,
+		// 不建数据库外键：project_id/category_id 用 0 表示未分组，与 FK 冲突；
+		// 引用完整性由应用层 validProjectRef/validCategoryRef 校验保证
+		DisableForeignKeyConstraintWhenMigrating: true,
+	}
+
+	var dialector gorm.Dialector
+	driver := DriverOf(cfg.Driver, cfg.DSN)
+	switch driver {
+	case DriverPostgres:
+		dialector = postgres.Open(cfg.DSN)
+	default:
+		dialector = mysql.Open(cfg.DSN)
+	}
+	db, err := gorm.Open(dialector, gormCfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect %s: %w", driver, err)
+	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	sqlDB.SetMaxOpenConns(cfg.MaxOpenConn)
+	sqlDB.SetMaxIdleConns(cfg.MaxIdleConn)
+	// 避免空闲连接超过 MySQL wait_timeout 后仍被复用导致偶发握手失败
+	sqlDB.SetConnMaxLifetime(time.Hour)
+	sqlDB.SetConnMaxIdleTime(10 * time.Minute)
+	return db, nil
+}
+
+// allModels 参与自动迁移的全部模型。数据迁移工具复用此列表逐表复制。
+func allModels() []any {
+	return []any{
+		&model.User{}, &model.Project{}, &model.Category{}, &model.ApiKey{}, &model.Document{}, &model.Share{}, &model.ProjectShare{}, &model.ShareAccessRequest{}, &model.SystemSetting{},
+		&model.DocumentRevision{}, &model.Comment{}, &model.DocumentVisitor{}, &model.ProjectMember{}, &model.Message{}, &model.DocTemplate{},
+		&model.ChatSession{}, &model.ChatMessage{}, &model.ChatSkill{}, &model.LLMConfig{}, &model.OpenAPINonce{}, &model.OAuthIdentity{},
+		&model.OAuthClient{}, &model.OAuthCode{}, &model.OAuthConsent{}, &model.OAuthRefreshToken{},
+	}
+}
+
+// Models 参与自动迁移的全部模型（按迁移顺序），供迁移工具逐表复制。
+func Models() []any { return allModels() }
+
+// Migrate 建表 / 补列并执行方言相关的初始化。幂等，应用启动与数据迁移工具共用。
+func Migrate(db *gorm.DB) error {
+	if err := db.AutoMigrate(allModels()...); err != nil {
+		return fmt.Errorf("auto migrate: %w", err)
+	}
+	if err := dropLegacyIndexes(db); err != nil {
+		log.Printf("[migrate] 清理旧索引失败（可手动处理）: %v", err)
+	}
+	if IsPostgres(db) {
+		if err := initPostgres(db); err != nil {
+			// 扩展缺失等不阻断启动：仅失去 PG 专有能力，业务降级到通用路径
+			log.Printf("[migrate] PostgreSQL 专有初始化未完成（已降级）: %v", err)
+		}
+	}
+	return nil
+}
+
 // dropLegacyIndexes 清理历史遗留索引：AutoMigrate 只建不删。
 // categories 改为个人所有后，旧的全局唯一索引 idx_categories_name 会阻止不同用户的同名分类。
+// 经 Migrator 判断与删除，MySQL / PostgreSQL / SQLite 均适用。
 func dropLegacyIndexes(db *gorm.DB) error {
-	var n int64
-	err := db.Raw(
-		"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'categories' AND index_name = ?",
-		"idx_categories_name").Scan(&n).Error
-	if err != nil || n == 0 {
+	const legacy = "idx_categories_name"
+	m := db.Migrator()
+	if !m.HasIndex(&model.Category{}, legacy) {
+		return nil
+	}
+	if err := m.DropIndex(&model.Category{}, legacy); err != nil {
 		return err
 	}
-	if err := db.Exec("ALTER TABLE categories DROP INDEX idx_categories_name").Error; err != nil {
-		return err
-	}
-	log.Printf("[migrate] 已删除旧索引 categories.idx_categories_name（分类改为个人唯一）")
+	log.Printf("[migrate] 已删除旧索引 categories.%s（分类改为个人唯一）", legacy)
 	return nil
 }
 
@@ -114,8 +156,12 @@ func backfillLLMConfigs(db *gorm.DB) error {
 		return nil
 	}
 	keys := []string{"llm_base_url", "llm_api_key", "llm_model", "llm_temperature"}
+	keyArgs := make([]interface{}, len(keys))
+	for i, k := range keys {
+		keyArgs[i] = k
+	}
 	var rows []model.SystemSetting
-	if err := db.Where("`key` IN ?", keys).Find(&rows).Error; err != nil {
+	if err := db.Where(clause.IN{Column: clause.Column{Name: "key"}, Values: keyArgs}).Find(&rows).Error; err != nil {
 		return err
 	}
 	vals := map[string]string{}
@@ -232,7 +278,7 @@ const keyMigrateEmailVerified = "migrate_email_verified_v1"
 // backfillEmailVerified 一次性：存量非空邮箱标为已验证。之后资料/管理端改邮箱会清零，OAuth 仅合并已验证邮箱。
 func backfillEmailVerified(db *gorm.DB) error {
 	var flag model.SystemSetting
-	err := db.Where("`key` = ?", keyMigrateEmailVerified).First(&flag).Error
+	err := db.Where(clause.Eq{Column: "key", Value: keyMigrateEmailVerified}).First(&flag).Error
 	if err == nil {
 		return nil
 	}

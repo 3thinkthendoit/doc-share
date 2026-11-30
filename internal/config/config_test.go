@@ -15,6 +15,24 @@ func writeFile(t *testing.T, content string) string {
 	return path
 }
 
+func TestNormalizeDriver(t *testing.T) {
+	cases := map[string]string{
+		"": "", "mysql": "", "MySQL": "", "postgres": "postgres",
+		"PostgreSQL": "postgres", " pg ": "postgres",
+	}
+	for in, want := range cases {
+		got, err := normalizeDriver(in)
+		if err != nil || got != want {
+			t.Errorf("normalizeDriver(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"sqlite", "postgress", "mysql8"} {
+		if _, err := normalizeDriver(bad); err == nil {
+			t.Errorf("normalizeDriver(%q) 应报错", bad)
+		}
+	}
+}
+
 func TestExpandString(t *testing.T) {
 	t.Setenv("DS_TEST_VAR", "hello")
 	t.Setenv("DS_TEST_BLANK", "")

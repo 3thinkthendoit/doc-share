@@ -363,10 +363,11 @@
               data-name="{{.Name}}"
               data-base-url="{{.BaseURL}}"
               data-model="{{.Model}}"
+              data-embedding-model="{{.EmbeddingModel}}"
               data-temperature="{{.Temperature}}"
               data-default="{{if .IsDefault}}1{{else}}0{{end}}">
             <td>{{.Name}}</td>
-            <td><code>{{.Model}}</code></td>
+            <td><code>{{.Model}}</code>{{if .EmbeddingModel}}<div class="muted" style="font-size:12px">{{$.T "set.llmEmbeddingCol"}}: <code>{{.EmbeddingModel}}</code></div>{{end}}</td>
             <td class="llm-url" title="{{.BaseURL}}">{{.BaseURL}}</td>
             <td>{{if .IsDefault}}<span class="badge badge-on">{{$.T "set.llmDefault"}}</span>{{else}}—{{end}}</td>
             <td class="col-actions">
@@ -424,6 +425,10 @@
         </label>
         <label style="max-width:280px">{{$.T "set.llmTemp"}}
           <input type="number" name="temperature" min="0" max="2" step="0.1" placeholder="{{$.T "set.llmTempPlaceholder"}}">
+        </label>
+        <label>{{$.T "set.llmEmbedding"}}
+          <input type="text" name="embedding_model" maxlength="128" autocomplete="off" placeholder="text-embedding-3-small">
+          <span class="muted" style="font-size:12px">{{$.T "set.llmEmbeddingHint"}}</span>
         </label>
         <label class="check" id="llmDefaultCheckWrap"><input type="checkbox" name="is_default"> {{$.T "set.llmSetDefault"}}</label>
       </div>
@@ -799,10 +804,13 @@
           + ' data-name="' + attr(r.name) + '"'
           + ' data-base-url="' + attr(r.base_url) + '"'
           + ' data-model="' + attr(r.model) + '"'
+          + ' data-embedding-model="' + attr(r.embedding_model || '') + '"'
           + ' data-temperature="' + attr(r.temperature || '') + '"'
           + ' data-default="' + (def ? '1' : '0') + '">'
           + '<td>' + esc(r.name) + '</td>'
-          + '<td><code>' + esc(r.model) + '</code></td>'
+          + '<td><code>' + esc(r.model) + '</code>'
+          + (r.embedding_model ? '<div class="muted" style="font-size:12px">' + esc(UI.t('set.llmEmbeddingCol')) + ': <code>' + esc(r.embedding_model) + '</code></div>' : '')
+          + '</td>'
           + '<td class="llm-url" title="' + attr(r.base_url) + '">' + esc(r.base_url) + '</td>'
           + '<td>' + (def ? '<span class="badge badge-on">' + esc(UI.t('set.llmDefault')) + '</span>' : '—') + '</td>'
           + '<td class="col-actions">' + acts + '</td>'
@@ -829,6 +837,7 @@
       f.base_url.value = row ? row.base_url : '';
       f.api_key.value = '';
       f.model.value = row ? row.model : '';
+      f.embedding_model.value = row && row.embedding_model ? row.embedding_model : '';
       f.temperature.value = row && row.temperature ? row.temperature : '';
       f.is_default.checked = row ? !!row.is_default : false;
       titleEl.textContent = row ? UI.t('set.llmEdit') : UI.t('set.llmAdd');
@@ -872,6 +881,7 @@
         name: tr.getAttribute('data-name') || '',
         base_url: tr.getAttribute('data-base-url') || '',
         model: tr.getAttribute('data-model') || '',
+        embedding_model: tr.getAttribute('data-embedding-model') || '',
         temperature: tr.getAttribute('data-temperature') || '',
         is_default: tr.getAttribute('data-default') === '1'
       };
@@ -958,6 +968,7 @@
           base_url: f.base_url.value.trim(),
           api_key: f.api_key.value,
           model: f.model.value.trim(),
+          embedding_model: f.embedding_model.value.trim(),
           temperature: f.temperature.value.trim()
         };
         var res = await fetch('/console/api/llm-configs/test', {
@@ -967,6 +978,10 @@
         });
         var data = await res.json();
         if (!res.ok) { UI.alert((data && data.error) || UI.t('set.testLLMFail')); return; }
+        if (payload.embedding_model) {
+          UI.toast(UI.t('set.testEmbeddingOk').replace('{dim}', data && data.dim ? data.dim : '?'), 'success');
+          return;
+        }
         UI.toast(UI.t('set.testLLMOk'), 'success');
       } catch (e) {
         UI.alert(UI.t('set.testLLMFail'));
@@ -984,6 +999,7 @@
         base_url: f.base_url.value.trim(),
         api_key: f.api_key.value,
         model: f.model.value.trim(),
+        embedding_model: f.embedding_model.value.trim(),
         temperature: f.temperature.value.trim(),
         is_default: !!f.is_default.checked
       };

@@ -92,7 +92,10 @@ All settings live in `config.yaml` and can be overridden via environment variabl
 | Variable | Required | Description |
 |---|---|---|
 | `DOC_SHARE_SESSION_SECRET` | Yes | HMAC key for sessions & share tokens (≥ 32 random chars). Server refuses to start without it. |
-| `DOC_SHARE_DB_DSN` | No | MySQL DSN (default: `root:root@tcp(127.0.0.1:3306)/doc_share?charset=utf8mb4&parseTime=True&loc=Local`) |
+| `DOC_SHARE_DB_DRIVER` | No | `mysql` (default) or `postgres`; empty = auto-detect from DSN. See *PostgreSQL* below for the extra capabilities |
+| `DOC_SHARE_DB_DSN` | No | MySQL DSN (default: `root:root@tcp(127.0.0.1:3306)/doc_share?charset=utf8mb4&parseTime=True&loc=Local`) or PostgreSQL connection string |
+| `DOC_SHARE_PG_FTS` | No | PostgreSQL only: enable native full-text search with `zhparser` (default `true`) |
+| `DOC_SHARE_RAG_SYNC_MINUTES` / `DOC_SHARE_RAG_WORKERS` | No | Vector index incremental sync interval (minutes, default `5`) and embedding worker count (default `4`) |
 | `DOC_SHARE_PORT` | No | Listen address (default `:8080`) |
 | `DOC_SHARE_ADMIN_USER` | No | Initial admin username (default `admin`) |
 | `DOC_SHARE_ADMIN_PASSWORD` | Required when seeding | Initial admin password; placeholder `admin123` is rejected on first seed unless `DOC_SHARE_ALLOW_INSECURE_DEFAULTS=true` |
@@ -119,6 +122,37 @@ All settings live in `config.yaml` and can be overridden via environment variabl
 > **Search backend**: with `DOC_SHARE_ES_URL` set, the app indexes all documents into ES (dual-write on edit + full rebuild on startup + periodic incremental sync) and serves search from ES; if ES is unset, unreachable, or errors, it transparently falls back to MySQL. MySQL always remains the access-control source of truth (ES results are re-filtered against MySQL on read). The bundled `Dockerfile.es` pre-installs the [analysis-ik](https://github.com/infinilabs/analysis-ik) Chinese analyzer, which is auto-detected (falls back to the standard analyzer if absent).
 
 > For local debugging only, `DOC_SHARE_ALLOW_INSECURE_DEFAULTS=true` temporarily bypasses the mandatory session secret.
+
+### PostgreSQL (optional): full-text search + knowledge-base RAG
+
+DocShare runs on MySQL by default and can be switched to PostgreSQL (`database.driver: postgres`). On PG, two extra capabilities become available without Elasticsearch:
+
+| Capability | Required extensions | What it does |
+|---|---|---|
+| **PG full-text search** (`search.pg_fts: true`) | `zhparser` | Chinese-aware full-text index on Markdown bodies (`tsvector` + GIN, maintained by a trigger). Query chain becomes **ES → PG full-text → `LIKE`**, falling back automatically if unavailable. |
+| **Knowledge-base RAG** | `pgvector` | Markdown documents are chunked by heading, embedded, and stored in `doc_chunks` (HNSW cosine index). The AI tool `search_documents` then performs **hybrid retrieval** (vector + full-text, RRF-fused) and returns the most relevant snippet per document. Enable it by filling in the **Embedding model** field on the *default* LLM config in **Console → LLM settings** (shares the base URL / API key of that config). |
+
+Both indexers run in the background: full rebuild on startup, write-time dual-write on edit, periodic incremental sync. Results are permission-scoped before being returned.
+
+**Quick start with Docker** (PostgreSQL image with both extensions pre-installed):
+
+```bash
+cp .env.pg.example .env.pg   # fill in POSTGRES_PASSWORD, DOC_SHARE_SESSION_SECRET, DOC_SHARE_ADMIN_PASSWORD
+docker compose --env-file .env.pg -f docker-compose.pg.yml up -d --build
+```
+
+**Migrating existing MySQL data**: the app can connect to both databases at once; run the one-shot migration tool (dry-run first):
+
+```bash
+MYSQL_DSN='root:pass@tcp(127.0.0.1:3306)/doc_share?parseTime=True&charset=utf8mb4' \
+PG_DSN='postgres://docshare:pass@127.0.0.1:5432/doc_share?sslmode=disable' \
+go run ./cmd/migrate-mysql-pg --dry-run   # row counts per table, nothing written
+go run ./cmd/migrate-mysql-pg             # copy inside a single transaction + reset sequences
+```
+
+Soft-deleted rows are migrated too; IDs and timestamps are preserved. The MySQL DSN must include `parseTime=True`. Then set `DOC_SHARE_DB_DRIVER=postgres` (or `database.driver` in `config.yaml`) and start the app.
+
+Related env vars: `DOC_SHARE_DB_DRIVER`, `DOC_SHARE_PG_FTS` (default `true`), `DOC_SHARE_RAG_SYNC_MINUTES` (default `5`), `DOC_SHARE_RAG_WORKERS` (default `4`).
 
 Site name, logo, registration mode, social-login toggles, SMTP, RustFS, and similar options are managed in **System Settings** (`/console/settings`) after login — no config file edits required.
 

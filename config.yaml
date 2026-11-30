@@ -11,7 +11,14 @@ server:
   dev: ${DOC_SHARE_DEV:-false}
 
 database:
-  # 需预先创建空库，例如： CREATE DATABASE doc_share DEFAULT CHARSET utf8mb4;
+  # 数据库驱动：mysql（默认）/ postgres。留空按 dsn 形态自动识别；
+  # 容错 postgresql / pg 及大小写。切换 PG 的数据迁移见 cmd/migrate-mysql-pg。
+  driver: "${DOC_SHARE_DB_DRIVER:-}"
+  # MySQL：需预先创建空库，例如： CREATE DATABASE doc_share DEFAULT CHARSET utf8mb4;
+  # PostgreSQL：需预先安装扩展（或由应用账号有权创建）：
+  #   CREATE EXTENSION IF NOT EXISTS vector;    -- pgvector，知识库 RAG 用
+  #   CREATE EXTENSION IF NOT EXISTS zhparser; -- 中文分词，PG 全文检索用
+  # 例：postgres://user:pass@127.0.0.1:5432/doc_share?sslmode=disable
   dsn: "${DOC_SHARE_DB_DSN:-root:root@tcp(127.0.0.1:3306)/doc_share?charset=utf8mb4&parseTime=True&loc=Local}"
   show_log: ${DOC_SHARE_DB_LOG:-false}
   max_open_conn: ${DOC_SHARE_DB_MAX_OPEN:-50}
@@ -81,9 +88,9 @@ drawio:
   editor_url: "${DOC_SHARE_DRAWIO_URL:-}"
 
 search:
-  # 文档搜索后端。配置 es_url 后启用 Elasticsearch 全文检索（Web 文档列表、AI 智能体
-  # search_documents、MCP/OpenAPI 文档搜索共用同一套底层逻辑）；
-  # es_url 留空 / 连接失败 / 超时 / 查询报错时自动降级为 MySQL LIKE 搜索。
+  # 文档搜索后端（Web 文档列表、AI 智能体 search_documents、MCP/OpenAPI 文档搜索共用同一套底层逻辑）。
+  # 查询降级链：ES → PG 全文（zhparser）→ LIKE / ILIKE；任一后端未配置 / 未就绪 / 报错即降级。
+  # 配置 es_url 后启用 Elasticsearch；留空 / 连接失败 / 超时 / 报错时自动降级。
   # 例：DOC_SHARE_ES_URL=https://your-es:8080（Dockerfile.es 镜像默认已开启密码认证，
   #     须同时配 DOC_SHARE_ES_USERNAME=elastic + DOC_SHARE_ES_PASSWORD=<ELASTIC_PASSWORD>）
   es_url: "${DOC_SHARE_ES_URL:-}"
@@ -95,7 +102,15 @@ search:
   es_api_key: "${DOC_SHARE_ES_API_KEY:-}"
   es_username: "${DOC_SHARE_ES_USERNAME:-}"
   es_password: "${DOC_SHARE_ES_PASSWORD:-}"
-  # 单次 ES 请求超时（毫秒），超时即降级 MySQL
+  # 单次 ES 请求超时（毫秒），超时即降级
   es_timeout_ms: ${DOC_SHARE_ES_TIMEOUT_MS:-2000}
   # 后台增量同步间隔（分钟）：启动先全量同步一次，之后按此间隔增量兜底写时双写的漏网
   sync_minutes: ${DOC_SHARE_ES_SYNC_MINUTES:-5}
+  # PG 原生全文检索（仅 PostgreSQL 生效）：tsvector + zhparser 中文分词 + GIN 索引，
+  # 后台自动建列 / 触发器 / 回填存量，就绪前自动走 LIKE。zhparser 缺失时仅告警不阻断。
+  pg_fts: ${DOC_SHARE_PG_FTS:-true}
+  # 知识库 RAG（仅 PostgreSQL + pgvector 生效）：向量化 markdown 文档到 doc_chunks，
+  # AI 的 search_documents 走「向量 + 全文」混合召回并直接返回相关片段。
+  # 前提：控制台 → LLM 配置中，默认配置填写了「向量模型（embedding_model）」。
+  rag_sync_minutes: ${DOC_SHARE_RAG_SYNC_MINUTES:-5}   # 增量同步间隔（分钟）
+  rag_workers: ${DOC_SHARE_RAG_WORKERS:-4}              # 向量化并发 worker 数

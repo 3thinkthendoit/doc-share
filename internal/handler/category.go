@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"doc-share/internal/database"
 	"doc-share/internal/middleware"
 	"doc-share/internal/model"
 
@@ -23,7 +24,7 @@ func (a *App) CategoriesPage(c *gin.Context) {
 		tx = tx.Where("owner_id = ?", user.ID)
 	}
 	if q != "" {
-		tx = tx.Where("name LIKE ?", "%"+q+"%")
+		tx = tx.Where("name "+database.LikeOp(a.DB)+" ?", "%"+q+"%")
 	}
 	var total int64
 	tx.Count(&total)

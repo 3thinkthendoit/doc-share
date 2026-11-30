@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"doc-share/internal/database"
 	"doc-share/internal/middleware"
 	"doc-share/internal/model"
 
@@ -26,7 +27,8 @@ func (a *App) APIKeysPage(c *gin.Context) {
 		owner = "" // 非管理员忽略所有者筛选
 	} else if owner != "" {
 		like := "%" + owner + "%"
-		tx = tx.Where("owner_id IN (SELECT id FROM users WHERE username LIKE ? OR nickname LIKE ?)", like, like)
+		op := database.LikeOp(a.DB)
+		tx = tx.Where("owner_id IN (SELECT id FROM users WHERE username "+op+" ? OR nickname "+op+" ?)", like, like)
 	}
 	var total int64
 	tx.Count(&total)

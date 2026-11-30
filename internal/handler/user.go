@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"doc-share/internal/database"
 	"doc-share/internal/middleware"
 	"doc-share/internal/model"
 	"doc-share/internal/util"
@@ -113,7 +114,7 @@ func (a *App) CreateUser(c *gin.Context) {
 		req.Role = model.RoleViewer
 	}
 	var exists int64
-	a.DB.Model(&model.User{}).Where("username = ?", req.Username).Count(&exists)
+	a.DB.Model(&model.User{}).Where(database.EqCI(a.DB, "username"), req.Username).Count(&exists)
 	if exists > 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "用户名已存在"})
 		return

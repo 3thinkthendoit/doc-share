@@ -17,6 +17,7 @@ import (
 	"doc-share/internal/i18n"
 	"doc-share/internal/middleware"
 	"doc-share/internal/proxy"
+	"doc-share/internal/rag"
 	"doc-share/internal/search"
 	"doc-share/internal/session"
 
@@ -38,7 +39,8 @@ type App struct {
 	I18N       *i18n.Bundle
 	Limiter    *middleware.ShareLimiter
 	CaptchaMgr *base64Captcha.Captcha
-	Search     *search.Service // 文档搜索唯一底层实现（ES + MySQL 降级），Web/AI/MCP 共用
+	Search     *search.Service // 文档搜索唯一底层实现（ES + PG 全文 + LIKE 降级），Web/AI/MCP 共用
+	RAG        *rag.Syncer     // 知识库向量同步器（仅 PG；nil = 未启用）
 
 	setMu    sync.RWMutex  // 站点设置缓存锁
 	setCache *SiteSettings // nil 表示未加载
@@ -72,7 +74,7 @@ type chatApproval struct {
 func NewApp(cfg *config.Config, db *gorm.DB, signer *session.Signer, tmpl *template.Template, bundle *i18n.Bundle) *App {
 	// 数字图形验证码：80x240、4 位、内存存储（5 分钟过期，一次性）
 	driver := base64Captcha.NewDriverDigit(80, 240, 4, 0.7, 80)
-	return &App{
+	app := &App{
 		Cfg:        cfg,
 		DB:         db,
 		Signer:     signer,
@@ -82,6 +84,17 @@ func NewApp(cfg *config.Config, db *gorm.DB, signer *session.Signer, tmpl *templ
 		CaptchaMgr: base64Captcha.NewCaptcha(driver, base64Captcha.DefaultMemStore),
 		Search:     search.New(cfg.Search, db),
 	}
+	// RAG 向量同步器：仅 PG 生效，其它方言为 nil（判空即可）
+	app.RAG = rag.New(cfg, db, app.Search)
+	return app
+}
+
+// ragSvc 返回 RAG 同步器；手动构造 App 时惰性创建（非 PG 返回 nil）。
+func (a *App) ragSvc() *rag.Syncer {
+	if a.RAG == nil {
+		a.RAG = rag.New(a.Cfg, a.DB, a.searchSvc())
+	}
+	return a.RAG
 }
 
 // searchSvc 返回文档搜索服务。生产经 NewApp 已注入；若 App 被手动/测试构造而
@@ -95,10 +108,12 @@ func (a *App) searchSvc() *search.Service {
 	return a.Search
 }
 
-// reindexDocAsync 写时双写：文档变更后异步把最新状态同步进 ES（含软删标记）。
+// reindexDocAsync 写时双写：文档变更后异步把最新状态同步进 ES 与向量索引（含软删标记）。
 // best-effort，绝不阻塞或影响主流程；goroutine 内 recover 防止内部 panic 带走整个进程；
 // 漏网由后台定时增量同步兜底。
+// 注意：RAG 投递放在 ES 判断之前——否则未配置 ES 时向量索引永远不会同步。
 func (a *App) reindexDocAsync(id uint) {
+	a.ragSvc().Enqueue(id)
 	s := a.searchSvc()
 	if !s.ESEnabled() {
 		return
@@ -113,8 +128,10 @@ func (a *App) reindexDocAsync(id uint) {
 	}()
 }
 
-// deindexDocAsync 硬删除/彻底销毁后异步从 ES 移除文档。best-effort，同样带 recover。
+// deindexDocAsync 硬删除/彻底销毁后异步从 ES 与向量索引移除文档。best-effort，同样带 recover。
+// 向量索引由 worker 读取文档：硬删后查不到即删块，软删同理，因此与 reindex 共用 Enqueue。
 func (a *App) deindexDocAsync(id uint) {
+	a.ragSvc().Enqueue(id)
 	s := a.searchSvc()
 	if !s.ESEnabled() {
 		return
@@ -129,9 +146,12 @@ func (a *App) deindexDocAsync(id uint) {
 	}()
 }
 
-// StartSearchSync 启动 ES 全量+定时增量同步（未配置 ES 时为 no-op）。
+// StartSearchSync 启动 ES 全量+定时增量同步（未配置 ES 时为 no-op），并在 PG 上启动 RAG 向量同步。
 func (a *App) StartSearchSync() {
 	a.searchSvc().StartSync()
+	if r := a.ragSvc(); r.Enabled() {
+		go rag.Run(r)
+	}
 }
 
 // View 页面模板数据。仍是 map（模板里 {{.user}} / {{range .docs}} 等按键取值不变），

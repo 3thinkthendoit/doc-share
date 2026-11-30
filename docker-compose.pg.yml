@@ -1,0 +1,65 @@
+# 一键启动 DocShare + PostgreSQL（含 pgvector 与 zhparser，支持全文检索与知识库 RAG）。
+#
+#   cp .env.pg.example .env.pg && 编辑密码
+#   docker compose --env-file .env.pg -f docker-compose.pg.yml up -d --build
+#   （compose 默认只读 .env，变量放在 .env.pg 必须显式 --env-file）
+#
+# 数据卷：docshare-pg-data（持久化数据库）、docshare-uploads（上传文件）。
+# 迁移已有 MySQL 数据：先启动一次 PG，再执行
+#   MYSQL_DSN='root:pass@tcp(127.0.0.1:3306)/doc_share?parseTime=True&charset=utf8mb4' \
+#   PG_DSN='postgres://docshare:${POSTGRES_PASSWORD}@127.0.0.1:5432/doc_share?sslmode=disable' \
+#   go run ./cmd/migrate-mysql-pg --dry-run
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: Dockerfile.pg
+    image: doc-share-pg:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-docshare}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.pg}
+      POSTGRES_DB: ${POSTGRES_DB:-doc_share}
+      # C locale 对 zhparser 的分词无影响，且避免容器 locale 与宿主不一致导致初始化失败
+      POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-docshare} -d ${POSTGRES_DB:-doc_share}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    # 应用镜像与 docker build -f Dockerfile 的产物一致；Chromium / PDF 字体等按 Dockerfile 内置能力为准
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: doc-share:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DOC_SHARE_SESSION_SECRET: ${DOC_SHARE_SESSION_SECRET:?set DOC_SHARE_SESSION_SECRET (>=32 chars) in .env.pg}
+      DOC_SHARE_DB_DRIVER: postgres
+      DOC_SHARE_DB_DSN: postgres://${POSTGRES_USER:-docshare}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-doc_share}?sslmode=disable
+      DOC_SHARE_PORT: "8080"
+      DOC_SHARE_UPLOAD_DIR: /app/uploads
+      DOC_SHARE_ADMIN_USER: ${DOC_SHARE_ADMIN_USER:-admin}
+      DOC_SHARE_ADMIN_PASSWORD: ${DOC_SHARE_ADMIN_PASSWORD:?set DOC_SHARE_ADMIN_PASSWORD in .env.pg}
+      # ES 可选：留空则搜索走 PG 全文 → LIKE 降级链
+      DOC_SHARE_ES_URL: ${DOC_SHARE_ES_URL:-}
+      DOC_SHARE_PG_FTS: "true"
+      DOC_SHARE_RAG_SYNC_MINUTES: ${DOC_SHARE_RAG_SYNC_MINUTES:-5}
+      DOC_SHARE_RAG_WORKERS: ${DOC_SHARE_RAG_WORKERS:-4}
+    ports:
+      - "${DOC_SHARE_PORT_HOST:-8080}:8080"
+    volumes:
+      - uploads:/app/uploads
+
+volumes:
+  pg-data:
+  uploads:

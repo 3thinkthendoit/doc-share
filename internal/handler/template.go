@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"doc-share/internal/database"
 	"doc-share/internal/middleware"
 	"doc-share/internal/model"
 
@@ -90,7 +91,7 @@ func (a *App) TemplatesPage(c *gin.Context) {
 	pg := parseWebPage(c)
 	tx := a.visibleTemplateScope(c)
 	if q != "" {
-		tx = tx.Where("name LIKE ?", "%"+q+"%")
+		tx = tx.Where("name "+database.LikeOp(a.DB)+" ?", "%"+q+"%")
 	}
 	var total int64
 	tx.Count(&total)

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"doc-share/internal/database"
 	"doc-share/internal/model"
 	"doc-share/internal/util"
 
@@ -56,7 +57,7 @@ func (a *App) SendRegisterCode(c *gin.Context) {
 		return
 	}
 	var exists int64
-	a.DB.Model(&model.User{}).Where("username = ? OR LOWER(email) = ?", email, email).Count(&exists)
+	a.DB.Model(&model.User{}).Where(database.EqCI(a.DB, "username")+" OR LOWER(email) = ?", email, email).Count(&exists)
 	if exists > 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "该邮箱已被注册"})
 		return

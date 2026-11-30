@@ -37,16 +37,22 @@ type Config struct {
 }
 
 // SearchConfig 文档搜索后端配置。
-// 配置 ESURL 后启用 Elasticsearch 全文检索；未配置（留空）、连接失败、
-// 超时或查询报错时自动降级为 MySQL LIKE 搜索，业务无感知。
+// 检索链路按优先级自动降级：Elasticsearch → PG 原生全文（仅 PostgreSQL）→ 数据库 LIKE。
+// 任一环节未配置 / 连接失败 / 超时 / 查询报错，都降级到下一级，业务无感。
 type SearchConfig struct {
-	ESURL       string `yaml:"es_url"`        // ES 基础 URL，如 http://es:8080；留空则禁用 ES，仅用 MySQL
+	ESURL       string `yaml:"es_url"`        // ES 基础 URL，如 http://es:8080；留空则禁用 ES
 	ESIndex     string `yaml:"es_index"`      // 索引名
 	ESUsername  string `yaml:"es_username"`   // 可选：HTTP Basic 用户名（与 es_api_key 二选一）
 	ESPassword  string `yaml:"es_password"`   // 可选：HTTP Basic 密码
 	ESApiKey    string `yaml:"es_api_key"`    // 可选：ES API Key（密钥认证，非空时优先于用户名/密码）
-	ESTimeoutMS int    `yaml:"es_timeout_ms"` // 单次 ES 请求超时（毫秒），超时即降级 MySQL
+	ESTimeoutMS int    `yaml:"es_timeout_ms"` // 单次 ES 请求超时（毫秒），超时即降级
 	SyncMinutes int    `yaml:"sync_minutes"`  // 后台增量同步间隔（分钟），<=0 时用默认值
+
+	// 以下仅 PostgreSQL 生效
+	PGFTS          bool `yaml:"pg_fts"`           // 启用 PG 原生全文检索（需 zhparser 扩展）；扩展缺失时自动降级
+	EmbeddingDim   int  `yaml:"embedding_dim"`    // 向量维度，须与 embedding 模型一致；<=0 时用默认值 1536
+	RAGSyncMinutes int  `yaml:"rag_sync_minutes"` // 向量索引增量同步间隔（分钟），<=0 时用默认值
+	RAGWorkers     int  `yaml:"rag_workers"`      // 向量化并发 worker 数，<=0 时用默认值
 }
 
 type ServerConfig struct {
@@ -55,7 +61,10 @@ type ServerConfig struct {
 }
 
 type DatabaseConfig struct {
-	DSN         string `yaml:"dsn"` // MySQL DSN
+	// Driver 数据库类型：mysql / postgres。留空时按 DSN 形态自动识别
+	// （postgres:// 或 host= → postgres；其余 → mysql），兼容存量部署
+	Driver      string `yaml:"driver"`
+	DSN         string `yaml:"dsn"` // 对应驱动的 DSN / 连接串
 	ShowLog     bool   `yaml:"show_log"`
 	MaxOpenConn int    `yaml:"max_open_conn"`
 	MaxIdleConn int    `yaml:"max_idle_conn"`
@@ -222,6 +231,12 @@ func expandString(s, key string) (string, []Issue, error) {
 // 本地调试可设 DOC_SHARE_ALLOW_INSECURE_DEFAULTS=true 放行。
 func (c *Config) validate() error {
 	allowInsecure := os.Getenv("DOC_SHARE_ALLOW_INSECURE_DEFAULTS") == "true"
+	// 先校验并归一驱动，避免被下方的 session_secret 提前 return 跳过
+	driver, err := normalizeDriver(c.Database.Driver)
+	if err != nil {
+		return err
+	}
+	c.Database.Driver = driver
 	if c.Auth.SessionSecret == "" {
 		if !allowInsecure {
 			return fmt.Errorf("auth.session_secret 未配置（请设置环境变量 DOC_SHARE_SESSION_SECRET）；本地调试可设 DOC_SHARE_ALLOW_INSECURE_DEFAULTS=true")
@@ -235,6 +250,18 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// normalizeDriver 把 database.driver 归一为 mysql / postgres（容忍 postgresql、pg 及大小写、首尾空白），
+// 留空表示按 DSN 自动识别；未知取值拒绝启动。
+func normalizeDriver(driver string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(driver)) {
+	case "", "mysql":
+		return "", nil
+	case "postgres", "postgresql", "pg":
+		return "postgres", nil
+	}
+	return "", fmt.Errorf("database.driver 仅支持 mysql / postgres，当前为 %q", driver)
 }
 
 func (c *Config) applyDefaults() {
@@ -275,5 +302,14 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Search.SyncMinutes <= 0 {
 		c.Search.SyncMinutes = 5
+	}
+	if c.Search.EmbeddingDim <= 0 {
+		c.Search.EmbeddingDim = 1536
+	}
+	if c.Search.RAGSyncMinutes <= 0 {
+		c.Search.RAGSyncMinutes = 5
+	}
+	if c.Search.RAGWorkers <= 0 {
+		c.Search.RAGWorkers = 4
 	}
 }

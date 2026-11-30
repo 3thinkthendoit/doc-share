@@ -1,0 +1,17 @@
+# PostgreSQL 镜像：pgvector（向量检索）+ zhparser（中文分词）二合一。
+# 官方 pgvector 镜像自带 vector 扩展；zhparser 需从源码编译。
+#
+# 构建：docker build -f Dockerfile.pg -t doc-share-pg:16 .
+# 使用：docker compose -f docker-compose.pg.yml up -d
+FROM pgvector/pgvector:pg16
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends build-essential postgresql-server-dev-16 git ca-certificates; \
+    git clone --depth 1 https://github.com/amutu/zhparser.git /tmp/zhparser; \
+    make -C /tmp/zhparser && make -C /tmp/zhparser install; \
+    apt-get purge -y build-essential postgresql-server-dev-16 git; \
+    apt-get autoremove -y; rm -rf /var/lib/apt/lists/* /tmp/zhparser
+
+# 初始化空库时自动创建两个扩展（仅首次初始化数据卷时执行）
+COPY docker/pg-init.sql /docker-entrypoint-initdb.d/00-extensions.sql

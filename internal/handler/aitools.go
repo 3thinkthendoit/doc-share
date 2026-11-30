@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"doc-share/internal/database"
 	"doc-share/internal/llm"
 	"doc-share/internal/model"
 	"doc-share/internal/search"
@@ -127,7 +129,7 @@ func (a *App) chatTools(user *model.User, clientIP string) (
 		}},
 		{Type: "function", Function: llm.ToolFunc{
 			Name:        "search_documents",
-			Description: "按关键词搜索当前用户可见的平台文档，返回标题、路径等元数据。需要了解平台有哪些文档时先调用本工具。",
+			Description: "按关键词或自然语言问题搜索当前用户可见的平台文档，返回标题与最相关的正文片段。需要了解平台有哪些文档、或回答内容类问题前先调用本工具；需要完整正文再用 read_document。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -796,7 +798,6 @@ func (a *App) chatTools(user *model.User, clientIP string) (
 			if limit > aiToolMaxDocs {
 				limit = aiToolMaxDocs
 			}
-			// 走统一搜索底层（ES 优先、未配置/报错降级 MySQL），与 Web 文档列表同一套逻辑
 			p := search.DefaultParams()
 			p.Query = q
 			p.UserID = user.ID
@@ -804,6 +805,23 @@ func (a *App) chatTools(user *model.User, clientIP string) (
 			p.MemberPids = memberPids
 			p.Offset = 0
 			p.Size = int(limit)
+
+			// RAG 就绪时走混合召回（向量 + 全文 RRF），直接带命中片段，模型不必再逐篇 read_document。
+			// Retrieve 内部已按权限范围过滤；报错或未就绪退回关键词搜索。
+			if r := a.ragSvc(); r.Enabled() && r.Ready() {
+				hits, err := r.Retrieve(context.Background(), p, int(limit))
+				if err != nil {
+					log.Printf("[ai] RAG 检索失败，退回关键词搜索: %v", err)
+				} else if len(hits) == 0 {
+					return "没有找到匹配的文档。", nil
+				} else {
+					out := make([]string, 0, len(hits))
+					for _, h := range hits {
+						out = append(out, fmt.Sprintf("- id=%d 《%s》{{doc:%d}}（版本 %s）\n  相关片段：%s", h.DocumentID, h.Title, h.DocumentID, h.Version, h.Snippet))
+					}
+					return clip(strings.Join(out, "\n")), nil
+				}
+			}
 			ids, err := a.searchSvc().Page(p)
 			if err != nil {
 				return "", fmt.Errorf("搜索失败: %v", err)
@@ -2630,7 +2648,7 @@ func (a *App) aiResolveUser(username string, userID uint) (*model.User, error) {
 	var u model.User
 	switch {
 	case username != "":
-		if err := a.DB.Where("username = ? AND status = ?", username, model.StatusEnabled).First(&u).Error; err != nil {
+		if err := a.DB.Where(database.EqCI(a.DB, "username")+" AND status = ?", username, model.StatusEnabled).First(&u).Error; err != nil {
 			return nil, fmt.Errorf("用户不存在或已禁用：%s", username)
 		}
 	case userID > 0:

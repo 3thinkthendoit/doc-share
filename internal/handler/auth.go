@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"doc-share/internal/database"
 	"doc-share/internal/middleware"
 	"doc-share/internal/model"
 	"doc-share/internal/util"
@@ -50,7 +51,7 @@ func (a *App) findUserByUsername(username string) (model.User, bool) {
 	if name == "" {
 		return user, false
 	}
-	if err := a.DB.Where("username = ?", name).First(&user).Error; err != nil {
+	if err := a.DB.Where(database.EqCI(a.DB, "username"), name).First(&user).Error; err != nil {
 		return user, false
 	}
 	return user, true
@@ -339,7 +340,7 @@ func (a *App) Register(c *gin.Context) {
 	}
 
 	var exists int64
-	a.DB.Model(&model.User{}).Where("username = ?", username).Count(&exists)
+	a.DB.Model(&model.User{}).Where(database.EqCI(a.DB, "username"), username).Count(&exists)
 	if exists > 0 {
 		renderErr("该账号已被注册")
 		return
