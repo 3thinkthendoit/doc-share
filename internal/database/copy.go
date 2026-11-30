@@ -139,9 +139,10 @@ func ResetSequences(db *gorm.DB, models []any) error {
 		}
 		table := stmt.Quote(stmt.Schema.Table)
 		col := stmt.Quote(pk.DBName)
-		sql := fmt.Sprintf("SELECT setval(pg_get_serial_sequence(%s, %s), COALESCE((SELECT MAX(%s) FROM %s), 1))",
-			table, col, col, table)
-		if err := db.Exec(sql).Error; err != nil {
+		// pg_get_serial_sequence 的两个参数必须是字符串字面量（单引号），传标识符会报 column does not exist；
+		// 用绑定参数传入未加引号的原始名称，由 PG 自行按 search_path 解析
+		if err := db.Exec("SELECT setval(pg_get_serial_sequence(?, ?), COALESCE((SELECT MAX("+col+") FROM "+table+"), 1))",
+			stmt.Schema.Table, pk.DBName).Error; err != nil {
 			return fmt.Errorf("setval %s: %w", stmt.Schema.Table, err)
 		}
 	}

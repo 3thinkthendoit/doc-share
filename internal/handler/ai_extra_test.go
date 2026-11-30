@@ -37,6 +37,49 @@ func newExtraApp(t *testing.T) (*App, *model.User, *model.User) {
 	return &App{DB: db}, &owner, &other
 }
 
+// TestSearchDocumentsProjectScope project_id 可选限定：不传搜全部可见范围；传了只在该项目内命中；
+// 传无权项目得到空结果而不是报错（可见性由 ScopeQuery 兜底）。
+func TestSearchDocumentsProjectScope(t *testing.T) {
+	app, owner, other := newExtraApp(t)
+	_, exec, _ := app.chatTools(owner, "")
+	id := func(v uint) string { return strconv.FormatUint(uint64(v), 10) }
+	// owner 建两个项目，各放一篇都含「部署」的文档
+	var pids []uint
+	for _, name := range []string{"甲项目", "乙项目"} {
+		if _, err := exec("create_project", `{"name":"`+name+`"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.DB.Model(&model.Project{}).Order("id").Pluck("id", &pids)
+	for i, title := range []string{"甲部署手册", "乙部署手册"} {
+		if _, err := exec("create_document", `{"title":"`+title+`","type":"markdown","content":"部署 流程","project_id":`+id(pids[i])+`}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := exec("search_documents", `{"query":"部署"}`)
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if !strings.Contains(out, "甲部署手册") || !strings.Contains(out, "乙部署手册") {
+		t.Fatalf("不传 project_id 应搜到两个项目: %s", out)
+	}
+	out, err = exec("search_documents", `{"query":"部署","project_id":`+id(pids[1])+`}`)
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if strings.Contains(out, "甲部署手册") || !strings.Contains(out, "乙部署手册") {
+		t.Fatalf("传 project_id 应只命中该项目: %s", out)
+	}
+
+	// other 不是成员：限定到 owner 的项目得到空结果
+	_, otherExec, _ := app.chatTools(other, "")
+	out, err = otherExec("search_documents", `{"query":"部署","project_id":`+id(pids[0])+`}`)
+	if err != nil || strings.Contains(out, "部署手册") {
+		t.Fatalf("无权项目应返回空: out=%q err=%v", out, err)
+	}
+}
+
 func TestCreateCanvasDocAndTemplate(t *testing.T) {
 	app, owner, _ := newExtraApp(t)
 	_, exec, _ := app.chatTools(owner, "")

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -362,6 +363,106 @@ func (a *App) OpenListDocs(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"data": docs, "total": pg.Total, "page": pg.Page, "size": pg.Size})
+}
+
+const openSearchDefaultLimit = 5
+const openSearchMaxLimit = 20
+
+type openSearchHit struct {
+	DocumentID uint   `json:"document_id"`
+	Title      string `json:"title"`
+	Version    string `json:"version,omitempty"`
+	Heading    string `json:"heading,omitempty"`
+	Snippet    string `json:"snippet,omitempty"`
+}
+
+// OpenSearchDocs 文档检索：RAG 就绪时走向量 + 全文混合召回并带命中片段，否则退回关键词搜索。
+// 响应里的 mode 标明实际走的链路（rag / keyword），调用方据此决定是否还要读全文。
+// 可见范围与 OpenListDocs 一致：密钥属主自己的文档（admin 全部），MemberPids 留 nil。
+func (a *App) OpenSearchDocs(c *gin.Context) {
+	user := middleware.CurrentUser(c)
+	if user == nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "未认证"})
+		return
+	}
+	q := strings.TrimSpace(c.Query("q"))
+	if q == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "q 不能为空"})
+		return
+	}
+	limit := openSearchDefaultLimit
+	if l := c.Query("limit"); l != "" {
+		if n, err := strconv.Atoi(l); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit > openSearchMaxLimit {
+		limit = openSearchMaxLimit
+	}
+
+	p := search.DefaultParams()
+	p.Query = q
+	p.UserID = user.ID
+	p.IsAdmin = user.IsAdmin()
+	if v := c.Query("project_id"); v != "" {
+		if id, err := strconv.Atoi(v); err == nil {
+			p.ProjectID = id
+		}
+	}
+	if v := c.Query("category_id"); v != "" {
+		if id, err := strconv.Atoi(v); err == nil {
+			p.CategoryID = id
+		}
+	}
+
+	if c.Query("mode") != "keyword" {
+		if r := a.ragSvc(); r != nil && r.Enabled() && r.Ready() {
+			hits, err := r.Retrieve(context.Background(), p, limit)
+			if err != nil {
+				log.Printf("[openapi] search_docs RAG 检索失败，退回关键词搜索 user=%d: %v", user.ID, err)
+			} else if len(hits) > 0 {
+				out := make([]openSearchHit, 0, len(hits))
+				for _, h := range hits {
+					out = append(out, openSearchHit{
+						DocumentID: h.DocumentID, Title: h.Title, Version: h.Version,
+						Heading: h.Heading, Snippet: h.Snippet,
+					})
+				}
+				c.JSON(http.StatusOK, gin.H{"mode": "rag", "query": q, "hits": out})
+				return
+			} else {
+				// 语义召回为空（常见于标识符、错误码等精确词），退回关键词链路
+				log.Printf("[openapi] search_docs RAG 无命中，退回关键词搜索 user=%d", user.ID)
+			}
+		}
+	}
+
+	// 关键词链路：与 OpenListDocs 相同的范围过滤与回表逻辑
+	p.Offset = 0
+	p.Size = limit
+	ids, err := a.searchSvc().Page(p)
+	if err != nil {
+		log.Printf("[openapi] search_docs 搜索失败 user=%d: %v", user.ID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "搜索失败"})
+		return
+	}
+	out := make([]openSearchHit, 0, len(ids))
+	if len(ids) > 0 {
+		var docs []model.Document
+		a.searchSvc().ScopeQuery(p).Where("id IN ?", ids).
+			Select("id, title, version, slug, project_id, category_id, updated_at").
+			Find(&docs)
+		byID := make(map[uint]model.Document, len(docs))
+		for _, d := range docs {
+			byID[d.ID] = d
+		}
+		for _, id := range ids {
+			if d, ok := byID[id]; ok {
+				out = append(out, openSearchHit{DocumentID: d.ID, Title: d.Title, Version: d.Version})
+			}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"mode": "keyword", "query": q, "hits": out})
 }
 
 // OpenGetDoc 文档详情（含正文）；loadDoc 自带所有权校验

@@ -288,6 +288,7 @@ func New(app *handler.App, staticFS fs.FS) *gin.Engine {
 		open.DELETE("/projects/:id", app.DeleteProject)
 
 		open.GET("/docs", app.OpenListDocs)
+		open.GET("/docs/search", app.OpenSearchDocs)
 		open.GET("/docs/:id", app.OpenGetDoc)
 		open.POST("/docs", app.CreateDoc)
 		open.POST("/docs/from-url", app.ImportDocFromURL)

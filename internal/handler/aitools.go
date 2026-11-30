@@ -135,6 +135,7 @@ func (a *App) chatTools(user *model.User, clientIP string) (
 				"properties": map[string]any{
 					"query": map[string]any{"type": "string", "description": "关键词，匹配标题、路径或正文"},
 					"limit": map[string]any{"type": "integer", "description": "返回条数上限，默认 5，最大 10"},
+					"project_id": map[string]any{"type": "integer", "description": "可选。只在指定项目内搜索（项目 ID 见 list_projects）。仅当用户明确限定某个项目、或正在处理该项目下的文档/任务时才填；跨项目的通用问题不要填。"},
 				},
 				"required": []string{"query"},
 			},
@@ -805,6 +806,11 @@ func (a *App) chatTools(user *model.User, clientIP string) (
 			p.MemberPids = memberPids
 			p.Offset = 0
 			p.Size = int(limit)
+			// 可选项目限定：不传（-1）= 用户全部可见范围，行为与之前一致；传了则向量腿与全文腿
+			// 都经 ScopeQuery 加 project_id 过滤。可见性仍由 ScopeQuery 兜底，传了无权项目只会得到空结果。
+			if pid := argInt("project_id", -1); pid >= 0 {
+				p.ProjectID = int(pid)
+			}
 
 			// RAG 就绪时走混合召回（向量 + 全文 RRF），直接带命中片段，模型不必再逐篇 read_document。
 			// Retrieve 内部已按权限范围过滤；报错或未就绪退回关键词搜索。

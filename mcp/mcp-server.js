@@ -160,6 +160,26 @@ const TOOLS = [
     },
   },
   {
+    name: 'docshare_search_docs',
+    description:
+      '知识库检索：RAG 就绪时走向量+全文混合召回并返回命中片段（mode=rag），否则退回关键词搜索（mode=keyword）。' +
+      '回答"知识库里怎么规定的/有没有相关文档"时优先用此工具，再用 docshare_get_doc 读全文。',
+    schema: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', description: '查询文本（必填）' },
+        project_id: { type: 'number', description: '限定项目（知识库）ID，推荐总是传' },
+        category_id: { type: 'number', description: '限定分类 ID' },
+        limit: { type: 'number', description: '返回条数，默认 5，最大 20' },
+        mode: { type: 'string', enum: ['auto', 'keyword'], description: 'auto=优先 RAG；keyword=强制关键词' },
+      },
+      required: ['q'],
+    },
+    async run(args) {
+      return apiCall('GET', '/openapi/v1/docs/search', args);
+    },
+  },
+  {
     name: 'docshare_get_doc',
     description: '读取单个文档完整内容：markdown 返回正文；mindmap/board 返回画布 JSON、drawio 返回 mxfile XML（其结构可直接作为创建/更新同类文档的 content 范例）；html 返回站点 manifest（单页 HTML 原文请用 docshare_get_html_page）',
     schema: docSchema,

@@ -248,6 +248,7 @@ mcp/
 | 工具 | 说明 |
 |---|---|
 | `docshare_list_docs` | 文档分页列表（不含正文），可按 `project_id` / `category_id` 过滤 |
+| `docshare_search_docs` | 知识库检索：RAG 就绪时混合召回并返回命中片段（`mode=rag`），否则关键词搜索（`mode=keyword`）；需 PG + pgvector 并配置 embedding 模型 |
 | `docshare_get_doc` | 读取文档完整内容（Markdown 正文 / 画布 JSON / drawio mxfile XML） |
 | `docshare_create_doc` / `docshare_update_doc` / `docshare_delete_doc` | 文档增删改；`type` 支持 `markdown` / `mindmap` / `board` / `drawio`（更新时 `content` 整体覆盖，`title` 留空表示不修改） |
 | `docshare_list_projects` / `docshare_create_project` / `docshare_update_project` / `docshare_delete_project` | 项目管理（删除后其下文档回到未分组） |
