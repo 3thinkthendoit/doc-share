@@ -54,9 +54,9 @@ func TestChunkMarkdownLongParagraphOverlap(t *testing.T) {
 }
 
 func TestChunkMarkdownShortSectionMerges(t *testing.T) {
-	// 整篇只有标题 + 过短正文：没有可并入的块，保持不产块
-	if got := ChunkMarkdown("# 标题\n\n短"); len(got) != 0 {
-		t.Fatalf("过短正文不应单独成块: %d", len(got))
+	// 整篇只有标题 + 过短正文：没有可并入的块，但内容不能整篇丢失，兜底成一块
+	if got := ChunkMarkdown("# 标题\n\n短"); len(got) != 1 || !strings.Contains(got[0].Text, "短") {
+		t.Fatalf("整篇过短应兜底成一块且不丢内容: %d 块", len(got))
 	}
 	// 标题下的短节要并入上一块，内容不能丢
 	got := ChunkMarkdown("# 文档\n\n## 第一节\n\n" + strings.Repeat("正文内容足够长。", 6) + "\n\n## 第二节\n\n待补充")
@@ -70,6 +70,28 @@ func TestChunkMarkdownShortSectionMerges(t *testing.T) {
 	got = ChunkMarkdown("# 文档\n\n## 前言\n\n短\n\n## 正文\n\n" + strings.Repeat("正文内容足够长。", 6))
 	if len(got) != 1 || !strings.Contains(got[0].Text, "短") {
 		t.Fatalf("开头短节应随下一节成块: %d 块", len(got))
+	}
+}
+
+func TestChunkMarkdownHeadingSameParagraph(t *testing.T) {
+	// 回归：标题与正文在同一 \n\n 段（无空行分隔）时，正文曾被整段丢弃导致 0 块
+	content := "# 文档\n\n## 概述\n" + strings.Repeat("这一节故意写得比较长。", 10) + "\n\n## 备注\n一句话。"
+	got := ChunkMarkdown(content)
+	if len(got) == 0 {
+		t.Fatal("标题同行正文被丢弃：分块数为 0")
+	}
+	all := strings.Join(func() []string {
+		out := make([]string, len(got))
+		for i, c := range got {
+			out[i] = c.Text
+		}
+		return out
+	}(), "\n")
+	if !strings.Contains(all, "这一节故意写得比较长") {
+		t.Fatalf("标题同行的正文丢失: %q", all)
+	}
+	if !strings.Contains(all, "一句话") {
+		t.Fatalf("短备注应并入相邻块: %q", all)
 	}
 }
 

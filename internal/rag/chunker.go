@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	chunkTarget  = 1000 // 单块目标字符数（按 rune 计）
-	chunkOverlap = 150  // 相邻块重叠，避免答案恰好被切断
+	chunkTarget   = 1000 // 单块目标字符数（按 rune 计）
+	chunkOverlap  = 150  // 相邻块重叠，避免答案恰好被切断
 	MinChunkRunes = 20   // 短于此的块不单独成块，并入下一块
 )
 
@@ -31,7 +31,9 @@ func ChunkMarkdown(content string) []Chunk {
 	bufRunes := 0
 	heading := func() string { return strings.Join(path, " > ") }
 
-	flush := func() {
+	// flush 落盘当前标题节内累积的正文。final 标记文档末次 flush：
+	// 整篇只剩一个短节时也要兜底成块——检索内容宁可过碎，不能整篇丢失。
+	flush := func(final bool) {
 		if bufRunes == 0 {
 			return
 		}
@@ -42,17 +44,22 @@ func ChunkMarkdown(content string) []Chunk {
 			if n := len(chunks); n > 0 {
 				chunks[n-1].Text += "\n\n" + body
 				buf, bufRunes = nil, 0
+				return
 			}
-			return
+			if !final {
+				return
+			}
+			// final：文档再无后续内容，短节并入无处可去，兜底独立成块
 		}
 		buf, bufRunes = nil, 0
 		chunks = append(chunks, slide(body, heading())...)
 	}
 
 	for _, para := range strings.Split(content, "\n\n") {
-		line := strings.TrimSpace(strings.SplitN(para, "\n", 2)[0])
+		parts := strings.SplitN(para, "\n", 2)
+		line := strings.TrimSpace(parts[0])
 		if level := headingLevel(line); level > 0 {
-			flush()
+			flush(false)
 			title := strings.TrimSpace(line[level:])
 			if title != "" {
 				// 新的 level 级标题：截掉更深层级的旧路径，再追加本标题
@@ -61,15 +68,22 @@ func ChunkMarkdown(content string) []Chunk {
 				}
 				path = append(path, title)
 			}
+			// 标题与正文在同一 \n\n 段（无空行分隔）时，剩余行是该节的正文，不能随标题一起被丢
+			if len(parts) == 2 {
+				if rest := strings.TrimRight(parts[1], "\n"); strings.TrimSpace(rest) != "" {
+					buf = append(buf, rest)
+					bufRunes += utf8.RuneCountInString(rest)
+				}
+			}
 			continue
 		}
 		buf = append(buf, para)
 		bufRunes += utf8.RuneCountInString(para)
 		if bufRunes >= chunkTarget {
-			flush()
+			flush(false)
 		}
 	}
-	flush()
+	flush(true)
 
 	for i := range chunks {
 		chunks[i].Index = i
