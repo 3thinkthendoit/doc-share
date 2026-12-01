@@ -8,7 +8,7 @@
   EMBED_MODEL               模型名，默认 BAAI/bge-small-zh-v1.5（须在 fastembed 支持列表内）
   EMBED_CACHE_DIR           模型缓存目录；镜像内预置为 /opt/models，未设置则用 fastembed 默认缓存
   EMBED_THREADS             ONNX 推理线程数；默认交给 onnxruntime
-  EMBED_MAX_BATCH           单次请求最多文本条数，默认 64（doc-share 按批 16 请求）
+  EMBED_MAX_BATCH           单次请求最多文本条数，默认 64，下限 16（doc-share 按批 16 请求，设得更低会全部 400）
   EMBED_MAX_CONCURRENCY     同时推理的请求数，默认 2（CPU 上更多并发只会互相抢核）
   EMBED_API_KEY             可选；设置后要求 Authorization: Bearer <key>
 
@@ -38,7 +38,7 @@ from pydantic import BaseModel, field_validator
 MODEL_NAME = os.environ.get("EMBED_MODEL", "BAAI/bge-small-zh-v1.5")
 CACHE_DIR = os.environ.get("EMBED_CACHE_DIR") or None
 THREADS = int(os.environ.get("EMBED_THREADS") or 0) or None
-MAX_BATCH = max(1, int(os.environ.get("EMBED_MAX_BATCH", "64")))
+MAX_BATCH = max(16, int(os.environ.get("EMBED_MAX_BATCH", "64")))  # doc-share 固定按 16 条一批请求，低于 16 会让所有批次 400
 MAX_CONCURRENCY = max(1, int(os.environ.get("EMBED_MAX_CONCURRENCY", "2")))
 API_KEY = os.environ.get("EMBED_API_KEY", "").strip()
 HOST = os.environ.get("EMBED_HOST", "0.0.0.0")
@@ -192,6 +192,11 @@ async def embeddings(req: EmbeddingRequest) -> dict[str, Any]:
     texts = [req.input] if isinstance(req.input, str) else req.input
     if state.model is None:  # 防御：lifespan 失败时不应到达此处
         raise HTTPException(status_code=503, detail="model not loaded")
+    if req.model and req.model != MODEL_NAME:
+        # 本服务只加载一个模型；静默忽略 model 名会让控制台填错模型时「看起来能用」，
+        # 且 doc-share 会把错误模型名记进 doc_chunks.embedding_model，导致后续切换时误判需要全量重建
+        return _openai_error(400, f"model '{req.model}' is not served here; this embed service serves '{MODEL_NAME}'",
+                             "invalid_request_error")
     try:
         async with sem:  # CPU 上并发推理只会互相抢核；排队而非拒绝
             vecs = await run_in_threadpool(_embed, texts)
@@ -208,7 +213,7 @@ async def embeddings(req: EmbeddingRequest) -> dict[str, Any]:
     return {
         "object": "list",
         "data": data,
-        "model": req.model or MODEL_NAME,
+        "model": MODEL_NAME,
         "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
     }
 

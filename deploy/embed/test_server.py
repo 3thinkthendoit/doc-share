@@ -52,15 +52,37 @@ def test_requires_api_key(client):
 
 
 def test_single_string_input(client):
-    r = client.post("/v1/embeddings", json={"input": "hello", "model": "ignored"},
+    r = client.post("/v1/embeddings", json={"input": "hello", "model": "fake/model"},
                     headers={"Authorization": "Bearer secret"})
     assert r.status_code == 200
     body = r.json()
-    assert body["object"] == "list" and body["model"] == "ignored"
+    assert body["object"] == "list" and body["model"] == "fake/model"
     assert len(body["data"]) == 1 and body["data"][0]["index"] == 0
     vec = body["data"][0]["embedding"]
     assert len(vec) == 4
     assert pytest.approx(sum(v * v for v in vec), abs=1e-5) == 1.0  # L2 归一化（余弦距离）
+
+
+def test_model_mismatch_rejected(client):
+    """只加载一个模型：model 名不匹配必须 400 并指出实际模型，不能静默忽略（doc-share 会把错名记进 doc_chunks）"""
+    r = client.post("/v1/embeddings", json={"input": "x", "model": "text-embedding-3-small"},
+                    headers={"Authorization": "Bearer secret"})
+    assert r.status_code == 400
+    err = r.json()["error"]
+    assert err["type"] == "invalid_request_error"
+    assert "text-embedding-3-small" in err["message"] and "fake/model" in err["message"]
+    # 省略 model 仍可用
+    r = client.post("/v1/embeddings", json={"input": "x"}, headers={"Authorization": "Bearer secret"})
+    assert r.status_code == 200 and r.json()["model"] == "fake/model"
+
+
+def test_max_batch_floor_is_16(monkeypatch):
+    """doc-share 固定按 16 条一批请求：EMBED_MAX_BATCH 设得更低时钳到 16，而不是让所有批次 400"""
+    monkeypatch.setenv("EMBED_MODEL", "fake/model")
+    monkeypatch.setenv("EMBED_MAX_BATCH", "4")
+    sys.modules.pop("server", None)
+    server = importlib.import_module("server")
+    assert server.MAX_BATCH == 16
 
 
 def test_batch_preserves_order(client):
