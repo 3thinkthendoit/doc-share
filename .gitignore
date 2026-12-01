@@ -43,3 +43,7 @@ mcp/mcp.config.json
 
 # 本地诊断临时目录
 tmpdiag/
+
+# Python 字节码缓存
+__pycache__/
+*.pyc
