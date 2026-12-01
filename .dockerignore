@@ -12,3 +12,9 @@ uploads
 # 本地临时产物
 main
 *.exe
+tmpdiag
+.codebuddy
+deploy/embed/__pycache__
+deploy/embed/.pytest_cache
+.venv
+venv

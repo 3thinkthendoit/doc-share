@@ -94,3 +94,24 @@ func TestEmbedUpstreamHTTPError(t *testing.T) {
 		t.Fatalf("不应泄露 API Key: %v", err)
 	}
 }
+
+// TestEmbeddingConfig 向量服务地址 / Key 的解析规则：
+// 未单独配置 → 共用对话；单独配置 → 优先向量地址，向量 Key 为空回退对话 Key。
+func TestEmbeddingConfig(t *testing.T) {
+	cases := []struct {
+		name, chatBase, chatKey, embBase, embKey string
+		wantBase, wantKey                        string
+	}{
+		{"共用对话", "https://c/v1", "ck", "", "", "https://c/v1", "ck"},
+		{"向量地址为空白视为未配置", "https://c/v1", "ck", "  ", "ek", "https://c/v1", "ck"},
+		{"向量地址+向量Key", "https://c/v1", "ck", " http://embed:8000/v1 ", "ek", "http://embed:8000/v1", "ek"},
+		{"向量Key为空回退对话Key", "https://c/v1", "ck", "http://embed:8000/v1", "", "http://embed:8000/v1", "ck"},
+		{"向量Key为空白回退对话Key", "https://c/v1", "ck", "http://embed:8000/v1", "  ", "http://embed:8000/v1", "ck"},
+	}
+	for _, tc := range cases {
+		got := EmbeddingConfig(tc.chatBase, tc.chatKey, tc.embBase, tc.embKey)
+		if got.BaseURL != tc.wantBase || got.APIKey != tc.wantKey {
+			t.Errorf("%s: got %+v, want base=%s key=%s", tc.name, got, tc.wantBase, tc.wantKey)
+		}
+	}
+}

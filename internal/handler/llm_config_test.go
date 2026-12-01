@@ -146,6 +146,79 @@ func TestLLMConfigEmbeddingModel(t *testing.T) {
 	}
 }
 
+// TestLLMConfigEmbeddingBaseURL 向量服务独立地址 / Key：
+// 随创建/编辑保存并去空白、超长被拒、编辑留空保留原向量 Key；连通性测试发往向量地址而非对话地址，
+// 向量 Key 留空时使用对话 Key；ListLLMConfigs 不泄露两个 Key。
+func TestLLMConfigEmbeddingBaseURL(t *testing.T) {
+	a := newLLMApp(t)
+	w := callLLM(a, http.MethodPost, "", map[string]any{
+		"name": "OpenAI", "base_url": "https://api.example", "api_key": "chat-key", "model": "gpt-4o",
+		"embedding_model": "text-embedding-3-small", "embedding_base_url": " http://embed:8000/v1 ", "embedding_api_key": "emb-key",
+	}, a.CreateLLMConfig)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create %d %s", w.Code, w.Body.String())
+	}
+	var row model.LLMConfig
+	if err := a.DB.First(&row).Error; err != nil || row.EmbeddingBaseURL != "http://embed:8000/v1" || row.EmbeddingAPIKey != "emb-key" {
+		t.Fatalf("向量地址/Key 未保存: %+v err=%v", row, err)
+	}
+	if strings.Contains(w.Body.String(), "emb-key") || strings.Contains(w.Body.String(), "chat-key") {
+		t.Fatalf("响应不应泄露 Key: %s", w.Body.String())
+	}
+
+	// 超长向量地址 / Key 应 400
+	for k, v := range map[string]string{"embedding_base_url": strings.Repeat("x", 301), "embedding_api_key": strings.Repeat("x", 501)} {
+		w = callLLM(a, http.MethodPut, "1", map[string]any{"name": "OpenAI", "base_url": "https://api.example", "model": "gpt-4o", k: v}, a.UpdateLLMConfig)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("超长 %s 应 400: %d %s", k, w.Code, w.Body.String())
+		}
+	}
+
+	// 编辑时向量 Key 留空 → 保留原值（与对话 Key 行为一致）
+	w = callLLM(a, http.MethodPut, "1", map[string]any{
+		"name": "OpenAI", "base_url": "https://api.example/v1", "model": "gpt-4o",
+		"embedding_model": "text-embedding-3-small", "embedding_base_url": "http://embed:8000/v1",
+	}, a.UpdateLLMConfig)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update %d %s", w.Code, w.Body.String())
+	}
+	if err := a.DB.First(&row).Error; err != nil || row.EmbeddingAPIKey != "emb-key" || row.EmbeddingBaseURL != "http://embed:8000/v1" {
+		t.Fatalf("编辑留空应保留向量 Key: %+v", row)
+	}
+
+	// 连通性测试：编辑已有行且向量地址留空 → 沿用该行向量地址与向量 Key，而不是对话地址
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
+		_, _ = rw.Write([]byte(`{"data":[{"embedding":[0.1,0.2],"index":0}]}`))
+	}))
+	defer srv.Close()
+	if err := a.DB.Model(&model.LLMConfig{}).Where("id = ?", row.ID).Update("embedding_base_url", srv.URL+"/v1").Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	w = callLLM(a, http.MethodPost, "", map[string]any{
+		"id": row.ID, "base_url": "https://api.example/v1", "api_key": "chat-key", "model": "gpt-4o", "embedding_model": "text-embedding-3-small",
+	}, a.TestLLMConfig)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"dim":2`) {
+		t.Fatalf("embedding 测试应返回维度: %d %s", w.Code, w.Body.String())
+	}
+	if gotPath != "/v1/embeddings" {
+		t.Fatalf("应请求向量地址 /v1/embeddings，实际 %s", gotPath)
+	}
+	if gotAuth != "Bearer emb-key" {
+		t.Fatalf("应使用向量 Key，实际 %q", gotAuth)
+	}
+
+	// 列表接口只暴露向量地址，不暴露向量 Key
+	w = callLLM(a, http.MethodGet, "", nil, a.ListLLMConfigs)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"embedding_base_url":"`+srv.URL+`/v1"`) {
+		t.Fatalf("列表应包含向量地址: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "emb-key") || strings.Contains(w.Body.String(), "chat-key") {
+		t.Fatalf("列表不应泄露 Key: %s", w.Body.String())
+	}
+}
+
 func TestDeleteOnlyLLMRejected(t *testing.T) {
 	a := newLLMApp(t)
 	row := model.LLMConfig{Name: "only", BaseURL: "https://a.example", Model: "m", APIKey: "k", IsDefault: true}

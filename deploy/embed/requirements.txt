@@ -1,0 +1,4 @@
+fastembed~=0.9.1
+fastapi~=0.165
+uvicorn~=0.55
+numpy<3

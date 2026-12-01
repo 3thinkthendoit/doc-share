@@ -1,0 +1,6 @@
+# 进入 Linux 容器 / 由解释器直接执行的文件必须保持 LF（Windows 工作区默认 autocrlf=true）
+*.sh            text eol=lf
+Dockerfile*     text eol=lf
+docker-compose*.yml text eol=lf
+*.py            text eol=lf
+requirements.txt text eol=lf

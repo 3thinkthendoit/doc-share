@@ -75,19 +75,17 @@ func (s *Syncer) Retrieve(ctx context.Context, p search.Params, topK int) ([]Hit
 	if cand < 10 {
 		cand = 10
 	}
+	// 块级候选放大：长文档在 top-N 里占多块，按文档去重后仍需接近 cand 篇文档参与融合
+	chunkCand := cand * 4
 	var vrows []chunkRow
 	if err := s.db.Raw(`SELECT document_id, chunk_index, heading, content, 1 - (embedding <=> ?::vector) AS score
 		FROM doc_chunks WHERE embedding_model = ? AND dim = ?
-		ORDER BY embedding <=> ?::vector LIMIT ?`, q, model, s.curDim, q, cand).Scan(&vrows).Error; err != nil {
+		ORDER BY embedding <=> ?::vector LIMIT ?`, q, model, s.curDim, q, chunkCand).Scan(&vrows).Error; err != nil {
 		return nil, err
 	}
-	vecIDs := make([]uint, 0, len(vrows))
-	best := map[uint]chunkRow{}
-	for _, r := range vrows {
-		vecIDs = append(vecIDs, r.DocumentID)
-		if b, ok := best[r.DocumentID]; !ok || r.Score > b.Score {
-			best[r.DocumentID] = r
-		}
+	vecIDs, best := bestChunkPerDoc(vrows)
+	if len(vecIDs) > cand { // 两路名次深度一致，避免深名次的微弱票数压过另一路前排
+		vecIDs = vecIDs[:cand]
 	}
 	var ftsIDs []uint
 	if s.search != nil {
@@ -161,6 +159,25 @@ func (s *Syncer) Retrieve(ctx context.Context, p search.Params, topK int) ([]Hit
 		hits = append(hits, h)
 	}
 	return hits, nil
+}
+
+// bestChunkPerDoc 把按距离升序的块级候选按文档去重：每篇只保留最相关块，并以该块的名次参与 RRF 融合。
+// 不去重时长文档在候选里占多块会累积多票，把真正最相关的单块文档挤出前排。
+// 第二个返回值为每篇文档的最佳块（取片段用），入参顺序即距离升序，首次出现即最佳块。
+func bestChunkPerDoc(rows []chunkRow) ([]uint, map[uint]chunkRow) {
+	ids := make([]uint, 0, len(rows))
+	best := make(map[uint]chunkRow, len(rows))
+	for _, r := range rows {
+		if b, ok := best[r.DocumentID]; ok {
+			if r.Score > b.Score {
+				best[r.DocumentID] = r
+			}
+			continue
+		}
+		best[r.DocumentID] = r
+		ids = append(ids, r.DocumentID)
+	}
+	return ids, best
 }
 
 // Snippet 去掉拼入的标题前缀行、压缩空白并按 rune 截断，用于给 LLM 的上下文。

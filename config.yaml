@@ -111,6 +111,14 @@ search:
   pg_fts: ${DOC_SHARE_PG_FTS:-true}
   # 知识库 RAG（仅 PostgreSQL + pgvector 生效）：向量化 markdown 文档到 doc_chunks，
   # AI 的 search_documents 走「向量 + 全文」混合召回并直接返回相关片段。
-  # 前提：控制台 → LLM 配置中，默认配置填写了「向量模型（embedding_model）」。
+  # 向量来源优先级：控制台 → LLM 配置中默认配置的「向量模型」 > 下方部署级兜底。
   rag_sync_minutes: ${DOC_SHARE_RAG_SYNC_MINUTES:-5}   # 增量同步间隔（分钟）
   rag_workers: ${DOC_SHARE_RAG_WORKERS:-4}              # 向量化并发 worker 数
+  # 部署级向量服务兜底（Docker 镜像 / compose 默认内置 sidecar，开箱即用）：
+  #   DOC_SHARE_EMBED_BASE_URL   OpenAI 兼容 /embeddings 的 base_url，如 http://embed:8000/v1
+  #   DOC_SHARE_EMBED_MODEL      模型名，如 BAAI/bge-small-zh-v1.5；留空则不启用兜底
+  #   DOC_SHARE_EMBED_API_KEY    可选；sidecar 无需鉴权
+  # 本地 / MySQL 部署不设置即保持原行为：仅在控制台填写向量模型后启用。
+  embedding_base_url: "${DOC_SHARE_EMBED_BASE_URL:-}"
+  embedding_model: "${DOC_SHARE_EMBED_MODEL:-}"
+  embedding_api_key: "${DOC_SHARE_EMBED_API_KEY:-}"

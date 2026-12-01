@@ -33,10 +33,16 @@ services:
       retries: 20
 
   app:
-    # 应用镜像与 docker build -f Dockerfile 的产物一致；Chromium / PDF 字体等按 Dockerfile 内置能力为准
+    # 默认构建 all-in-one 镜像（Dockerfile）：应用 + 内置向量服务同容器运行，语义检索开箱即用。
+    # 应用镜像与 docker build -f Dockerfile 的产物一致；Chromium / PDF 字体等按 Dockerfile 内置能力为准。
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # 向量模型在构建期预下载（运行时离线），因此构建参数必须与运行时的 DOC_SHARE_EMBED_MODEL 同源；
+        # 换模型后需 --build 重新构建镜像
+        EMBED_MODEL: ${DOC_SHARE_EMBED_MODEL:-BAAI/bge-small-zh-v1.5}
+        HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
     image: doc-share:latest
     restart: unless-stopped
     depends_on:
@@ -55,10 +61,46 @@ services:
       DOC_SHARE_PG_FTS: "true"
       DOC_SHARE_RAG_SYNC_MINUTES: ${DOC_SHARE_RAG_SYNC_MINUTES:-5}
       DOC_SHARE_RAG_WORKERS: ${DOC_SHARE_RAG_WORKERS:-4}
+      # 语义检索向量来源（优先级：控制台 LLM 配置 > 此处兜底）。
+      # 默认用容器内置向量服务；--profile split 独立部署 sidecar 时，在 .env.pg 设置：
+      #   DOC_SHARE_EMBED_INTERNAL=0  DOC_SHARE_EMBED_BASE_URL=http://embed:8000/v1
+      # DOC_SHARE_EMBED_MODEL 用「-」而非「:-」取默认：显式置空 = 关闭内置兜底与向量进程（置空不会回落到默认值）。
+      DOC_SHARE_EMBED_INTERNAL: ${DOC_SHARE_EMBED_INTERNAL:-1}
+      DOC_SHARE_EMBED_BASE_URL: ${DOC_SHARE_EMBED_BASE_URL:-http://127.0.0.1:8000/v1}
+      DOC_SHARE_EMBED_MODEL: ${DOC_SHARE_EMBED_MODEL-BAAI/bge-small-zh-v1.5}
+      DOC_SHARE_EMBED_API_KEY: ${DOC_SHARE_EMBED_API_KEY:-}
     ports:
       - "${DOC_SHARE_PORT_HOST:-8080}:8080"
     volumes:
       - uploads:/app/uploads
+
+  # 可选：独立向量服务（docker compose --profile split up -d）。
+  # 把向量推理从应用容器剥离，便于单独限 CPU/内存或换模型；需同时在 .env.pg 设置
+  # DOC_SHARE_EMBED_INTERNAL=0 与 DOC_SHARE_EMBED_BASE_URL=http://embed:8000/v1。
+  embed:
+    profiles: ["split"]
+    build:
+      context: ./deploy/embed
+      args:
+        # 与 app 服务同源：镜像离线运行，构建期必须预下载运行时要用的那个模型
+        EMBED_MODEL: ${DOC_SHARE_EMBED_MODEL:-BAAI/bge-small-zh-v1.5}
+        HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+    image: doc-share-embed:latest
+    restart: unless-stopped
+    environment:
+      EMBED_MODEL: ${DOC_SHARE_EMBED_MODEL:-BAAI/bge-small-zh-v1.5}
+      EMBED_API_KEY: ${DOC_SHARE_EMBED_API_KEY:-}
+      # CPU 推理线程数；与应用同机时建议留一半核给应用
+      EMBED_THREADS: ${EMBED_THREADS:-4}
+    # 不对外暴露端口，仅容器网络内访问；需要宿主机调试时取消注释
+    # ports:
+    #   - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
 
 volumes:
   pg-data:

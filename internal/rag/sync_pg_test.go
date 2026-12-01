@@ -75,6 +75,8 @@ func TestPostgresSyncRetrieve(t *testing.T) {
 		db: db, cfg: config.SearchConfig{RAGWorkers: 2, RAGSyncMinutes: 1}, emb: emb, search: svc,
 		queue: make(chan uint, queueCap), pend: map[uint]bool{}, stop: make(chan struct{}),
 	}
+	// indexDoc 从 stopCtx 派生超时：手工构造时必须初始化，否则 WithTimeout(nil) panic
+	s.stopCtx, s.stopCancel = context.WithCancel(context.Background())
 	defer s.Stop()
 	if err := ensureChunksTable(db); err != nil {
 		t.Fatalf("ensure table: %v", err)

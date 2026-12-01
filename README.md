@@ -96,6 +96,7 @@ All settings live in `config.yaml` and can be overridden via environment variabl
 | `DOC_SHARE_DB_DSN` | No | MySQL DSN (default: `root:root@tcp(127.0.0.1:3306)/doc_share?charset=utf8mb4&parseTime=True&loc=Local`) or PostgreSQL connection string |
 | `DOC_SHARE_PG_FTS` | No | PostgreSQL only: enable native full-text search with `zhparser` (default `true`) |
 | `DOC_SHARE_RAG_SYNC_MINUTES` / `DOC_SHARE_RAG_WORKERS` | No | Vector index incremental sync interval (minutes, default `5`) and embedding worker count (default `4`) |
+| `DOC_SHARE_EMBED_BASE_URL` / `DOC_SHARE_EMBED_MODEL` / `DOC_SHARE_EMBED_API_KEY` | No | Deployment-level fallback embedding endpoint (OpenAI-compatible `/embeddings`). Used when the *default* LLM config in the console has no embedding model. The Docker image pre-sets these to its built-in sidecar (`http://127.0.0.1:8000/v1`, `BAAI/bge-small-zh-v1.5`). Set `DOC_SHARE_EMBED_MODEL` to an empty string to disable the fallback |
 | `DOC_SHARE_PORT` | No | Listen address (default `:8080`) |
 | `DOC_SHARE_ADMIN_USER` | No | Initial admin username (default `admin`) |
 | `DOC_SHARE_ADMIN_PASSWORD` | Required when seeding | Initial admin password; placeholder `admin123` is rejected on first seed unless `DOC_SHARE_ALLOW_INSECURE_DEFAULTS=true` |
@@ -130,16 +131,22 @@ DocShare runs on MySQL by default and can be switched to PostgreSQL (`database.d
 | Capability | Required extensions | What it does |
 |---|---|---|
 | **PG full-text search** (`search.pg_fts: true`) | `zhparser` | Chinese-aware full-text index on Markdown bodies (`tsvector` + GIN, maintained by a trigger). Query chain becomes **ES → PG full-text → `LIKE`**, falling back automatically if unavailable. |
-| **Knowledge-base RAG** | `pgvector` | Markdown documents are chunked by heading, embedded, and stored in `doc_chunks` (HNSW cosine index). The AI tool `search_documents` then performs **hybrid retrieval** (vector + full-text, RRF-fused) and returns the most relevant snippet per document. Enable it by filling in the **Embedding model** field on the *default* LLM config in **Console → LLM settings** (shares the base URL / API key of that config). |
+| **Knowledge-base RAG** | `pgvector` | Markdown documents are chunked by heading, embedded, and stored in `doc_chunks` (HNSW cosine index). The AI tool `search_documents` then performs **hybrid retrieval** (vector + full-text, RRF-fused) and returns the most relevant snippet per document. The embedding endpoint is resolved in this order: (1) the *default* LLM config in **Console → LLM settings** with an **Embedding model** filled in — optionally pointing at a separate **Embedding endpoint** / key, otherwise sharing that config's base URL / API key; (2) the deployment-level fallback `DOC_SHARE_EMBED_BASE_URL` + `DOC_SHARE_EMBED_MODEL`. |
 
 Both indexers run in the background: full rebuild on startup, write-time dual-write on edit, periodic incremental sync. Results are permission-scoped before being returned.
 
-**Quick start with Docker** (PostgreSQL image with both extensions pre-installed):
+**Built-in embedding service (Docker).** The default `Dockerfile` is an **all-in-one** image: the app and a small OpenAI-compatible embedding sidecar (`deploy/embed/`, [fastembed](https://github.com/qdrant/fastembed) with `BAAI/bge-small-zh-v1.5`, ONNX on CPU, ~400 MB RAM, model pre-downloaded at build time) run in the same container. With PostgreSQL, semantic search therefore works out of the box — no external embedding API needed. Measured on a 6-core desktop CPU: ~9 ms per query embedding, ~50 ms per 16-chunk batch; documents become searchable within a few seconds of writing.
 
 ```bash
 cp .env.pg.example .env.pg   # fill in POSTGRES_PASSWORD, DOC_SHARE_SESSION_SECRET, DOC_SHARE_ADMIN_PASSWORD
 docker compose --env-file .env.pg -f docker-compose.pg.yml up -d --build
 ```
+
+Variants:
+
+- **Split sidecar** (isolate embedding CPU / swap the model): `docker compose --env-file .env.pg -f docker-compose.pg.yml --profile split up -d --build`, and set `DOC_SHARE_EMBED_INTERNAL=0` + `DOC_SHARE_EMBED_BASE_URL=http://embed:8000/v1` in `.env.pg`.
+- **App-only image** (no Python/model, bring your own embedding endpoint): `docker build -f Dockerfile.slim -t doc-share:slim .`, then configure the embedding endpoint in the console or via `DOC_SHARE_EMBED_*`.
+- **Without Docker**: `pip install -r deploy/embed/requirements.txt && python deploy/embed/server.py` (listens on `:8000`, honors `HF_ENDPOINT` for model download mirrors), then point `DOC_SHARE_EMBED_BASE_URL` at it. Contract tests: `pytest deploy/embed`.
 
 **Migrating existing MySQL data**: the app can connect to both databases at once; run the one-shot migration tool (dry-run first):
 
@@ -152,7 +159,7 @@ go run ./cmd/migrate-mysql-pg             # copy inside a single transaction + r
 
 Soft-deleted rows are migrated too; IDs and timestamps are preserved. The MySQL DSN must include `parseTime=True`. Then set `DOC_SHARE_DB_DRIVER=postgres` (or `database.driver` in `config.yaml`) and start the app.
 
-Related env vars: `DOC_SHARE_DB_DRIVER`, `DOC_SHARE_PG_FTS` (default `true`), `DOC_SHARE_RAG_SYNC_MINUTES` (default `5`), `DOC_SHARE_RAG_WORKERS` (default `4`).
+Related env vars: `DOC_SHARE_DB_DRIVER`, `DOC_SHARE_PG_FTS` (default `true`), `DOC_SHARE_RAG_SYNC_MINUTES` (default `5`), `DOC_SHARE_RAG_WORKERS` (default `4`), `DOC_SHARE_EMBED_BASE_URL` / `DOC_SHARE_EMBED_MODEL` / `DOC_SHARE_EMBED_API_KEY` (built-in sidecar by default in the Docker image), `DOC_SHARE_EMBED_INTERNAL` (all-in-one image only; `0` disables the in-container embedding process).
 
 Site name, logo, registration mode, social-login toggles, SMTP, RustFS, and similar options are managed in **System Settings** (`/console/settings`) after login — no config file edits required.
 

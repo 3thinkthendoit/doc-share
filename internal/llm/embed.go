@@ -33,6 +33,20 @@ type embedResponse struct {
 	} `json:"error"`
 }
 
+// EmbeddingConfig 组装向量模型请求配置。
+// 向量服务可与对话服务分离：embeddingBaseURL 非空时优先（API Key 取 embeddingAPIKey，
+// 为空则回退对话 Key）；未单独配置时与对话共用地址与 Key，兼容存量配置。
+func EmbeddingConfig(chatBaseURL, chatAPIKey, embeddingBaseURL, embeddingAPIKey string) Config {
+	if strings.TrimSpace(embeddingBaseURL) == "" {
+		return Config{BaseURL: chatBaseURL, APIKey: chatAPIKey}
+	}
+	apiKey := strings.TrimSpace(embeddingAPIKey)
+	if apiKey == "" {
+		apiKey = chatAPIKey
+	}
+	return Config{BaseURL: strings.TrimSpace(embeddingBaseURL), APIKey: apiKey}
+}
+
 // Embed 调用 OpenAI 兼容的 POST /embeddings，把 texts 向量化；返回顺序与输入一致。
 // 自动按 MaxEmbedBatch 分批；上游返回维度不一致时直接报错（不同维度向量混存会导致检索报错）。
 // 不记录响应体与 API Key。

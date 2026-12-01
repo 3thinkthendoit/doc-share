@@ -118,6 +118,17 @@ CREATE DATABASE doc_share DEFAULT CHARSET utf8mb4;
 
 > **搜索后端**：设置 `DOC_SHARE_ES_URL` 后，应用会把全部文档索引进 ES（编辑时双写 + 启动全量重建 + 定时增量同步）并由 ES 提供检索；若 ES 未配置/不可达/报错，则透明回退 MySQL。MySQL 始终是权限真相源（ES 结果回表时会再按 MySQL 权限过滤一次）。随附的 `Dockerfile.es` 预装了 [analysis-ik](https://github.com/infinilabs/analysis-ik) 中文分词插件，应用会自动探测（未装则回退标准分析器）。
 
+> **PostgreSQL：全文检索 + 知识库语义检索（RAG）**：`DOC_SHARE_DB_DRIVER=postgres` 时不依赖 ES 即可获得两项能力——`zhparser` 中文全文索引（查询链 ES → PG 全文 → LIKE 自动降级），以及 `pgvector` 向量检索：Markdown 按标题分块、向量化存入 `doc_chunks`，AI 工具 `search_documents` 走「向量 + 全文」混合召回（RRF 融合）并返回最相关片段。向量来源优先级：控制台 **LLM 配置**中默认配置填写的「向量模型」（可单独指定向量服务地址 / Key，留空则与对话接口共用）> 部署级兜底 `DOC_SHARE_EMBED_BASE_URL` + `DOC_SHARE_EMBED_MODEL`。两者都没有时语义检索关闭，仅全文检索可用。
+>
+> **Docker 镜像内置向量服务**：默认 `Dockerfile` 为 **all-in-one** 镜像，应用与一个 OpenAI 兼容的小型向量服务（`deploy/embed/`，fastembed + `BAAI/bge-small-zh-v1.5`，ONNX/CPU，常驻约 400 MB 内存，模型在构建期预下载）同容器运行，接上 PostgreSQL 后语义检索**开箱即用**，无需外部 embedding API。桌面 6 核 CPU 实测：单条查询向量化约 9 ms、16 块批量约 50 ms，文档写入后数秒内可被语义命中。
+>
+> ```bash
+> cp .env.pg.example .env.pg   # 填 POSTGRES_PASSWORD、DOC_SHARE_SESSION_SECRET、DOC_SHARE_ADMIN_PASSWORD
+> docker compose --env-file .env.pg -f docker-compose.pg.yml up -d --build
+> ```
+>
+> 变体：独立 sidecar（隔离 CPU / 换模型）用 `--profile split` 并在 `.env.pg` 设置 `DOC_SHARE_EMBED_INTERNAL=0`、`DOC_SHARE_EMBED_BASE_URL=http://embed:8000/v1`；仅应用镜像用 `Dockerfile.slim`；不用 Docker 时 `pip install -r deploy/embed/requirements.txt && python deploy/embed/server.py`（监听 8000，`HF_ENDPOINT` 指定模型下载镜像）。
+
 > 仅限本地调试：设置 `DOC_SHARE_ALLOW_INSECURE_DEFAULTS=true` 可临时放行空的 session secret。
 
 站点名称、Logo、注册方式、第三方登录开关、SMTP、RustFS 等可在登录后于 **系统设置**（`/console/settings`）调整，无需改配置文件。

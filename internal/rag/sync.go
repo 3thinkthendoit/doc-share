@@ -12,6 +12,7 @@ import (
 
 	"doc-share/internal/config"
 	"doc-share/internal/database"
+	"doc-share/internal/llm"
 	"doc-share/internal/model"
 	"doc-share/internal/search"
 
@@ -64,9 +65,13 @@ func New(cfg *config.Config, db *gorm.DB, svc *search.Service) *Syncer {
 		return nil
 	}
 	s := &Syncer{
-		db:     db,
-		cfg:    cfg.Search,
-		emb:    newLlmEmbedder(db),
+		db:  db,
+		cfg: cfg.Search,
+		emb: newLlmEmbedder(db, llm.Config{
+			BaseURL: cfg.Search.EmbeddingBaseURL,
+			APIKey:  cfg.Search.EmbeddingAPIKey,
+			Model:   cfg.Search.EmbeddingModel,
+		}),
 		search: svc,
 		queue:  make(chan uint, queueCap),
 		pend:   map[uint]bool{},
@@ -144,7 +149,8 @@ func Run(s *Syncer) {
 	loggedWait := false
 	for !s.emb.Configured() {
 		if !loggedWait {
-			log.Printf("[rag] 默认 LLM 配置未填写 embedding_model，RAG 未启用（配置后 ≤30s 自动开始）")
+			log.Printf("[rag] 未配置向量模型，RAG 暂未启用。启用方式：控制台 → LLM 配置为默认配置填写「向量模型」，" +
+				"或设置 DOC_SHARE_EMBED_BASE_URL + DOC_SHARE_EMBED_MODEL（Docker 镜像默认内置 sidecar，配置后 ≤30s 自动开始）")
 			loggedWait = true
 		}
 		select {
@@ -160,14 +166,25 @@ func Run(s *Syncer) {
 	t := time.NewTicker(time.Duration(minutes) * time.Minute)
 	defer t.Stop()
 
-	// 首次全量：失败不退出，置为未就绪后交给定时轮重试（否则一次 DB 抖动就得重启进程才能恢复）
-	if err := s.bootstrap(); err != nil {
-		log.Printf("[rag] 初始化向量索引失败（将定时重试）: %v", err)
-	} else if err := s.scan(time.Time{}); err != nil {
-		log.Printf("[rag] 全量同步失败（将定时重试）: %v", err)
-	} else {
-		s.markReady()
-		log.Printf("[rag] RAG 已就绪：embedding=%s 维度=%d", s.emb.Model(), s.curDim)
+	// 首次全量：失败不退出，按退避快速重试直到就绪——内置 sidecar 冷启动时应用往往先于向量服务就绪，
+	// 等满一个同步周期（默认 5 分钟）会让语义检索在每次重启后都缺席；就绪后的失败才交给定时轮兜底
+	for attempt := 1; ; attempt++ {
+		err := s.bootstrap()
+		if err == nil {
+			err = s.scan(time.Time{})
+		}
+		if err == nil {
+			s.markReady()
+			log.Printf("[rag] RAG 已就绪：embedding=%s 维度=%d", s.emb.Model(), s.curDim)
+			break
+		}
+		delay := s.retryDelay(attempt)
+		log.Printf("[rag] 初始化向量索引失败（%s 后重试）: %v", delay, err)
+		select {
+		case <-s.stop:
+			return
+		case <-time.After(delay):
+		}
 	}
 
 	for {
@@ -199,6 +216,26 @@ func Run(s *Syncer) {
 			s.markReady()
 		}
 	}
+}
+
+// retryInitial 首次就绪前失败后的首次重试间隔；逐次翻倍，封顶为同步周期。
+// 配置错误时日志按 15s/30s/60s… 递增退避，不会无限刷屏。
+const retryInitial = 15 * time.Second
+
+// retryDelay 第 attempt 次（从 1 起）失败后的等待时长。
+func (s *Syncer) retryDelay(attempt int) time.Duration {
+	maxDelay := time.Duration(s.cfg.RAGSyncMinutes) * time.Minute
+	if s.cfg.RAGSyncMinutes <= 0 {
+		maxDelay = 5 * time.Minute
+	}
+	d := retryInitial
+	for i := 1; i < attempt && d < maxDelay; i++ {
+		d *= 2
+	}
+	if d > maxDelay {
+		return maxDelay
+	}
+	return d
 }
 
 // markReady 只在「无陈旧文档」时置位就绪，避免半量结果接管查询。
@@ -317,7 +354,9 @@ func (s *Syncer) Stop() {
 	}
 	s.stopOnce.Do(func() {
 		close(s.stop)
-		s.stopCancel()
+		if s.stopCancel != nil { // 测试可能手工构造 Syncer 而不经 New
+			s.stopCancel()
+		}
 	})
 	if !s.running.Load() {
 		return

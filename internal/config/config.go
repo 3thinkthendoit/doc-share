@@ -52,6 +52,13 @@ type SearchConfig struct {
 	PGFTS          bool `yaml:"pg_fts"`           // 启用 PG 原生全文检索（需 zhparser 扩展）；扩展缺失时自动降级
 	RAGSyncMinutes int  `yaml:"rag_sync_minutes"` // 向量索引增量同步间隔（分钟），<=0 时用默认值
 	RAGWorkers     int  `yaml:"rag_workers"`      // 向量化并发 worker 数，<=0 时用默认值
+
+	// 部署级向量服务兜底（Docker 镜像内置 sidecar 时由 compose 注入）：
+	// 控制台默认 LLM 配置未填「向量模型」时使用；管理员一旦在控制台填写，则以控制台为准。
+	// EmbeddingModel 为空 = 不启用兜底，RAG 仅在控制台配置后生效（存量行为）。
+	EmbeddingBaseURL string `yaml:"embedding_base_url"` // 如 http://embed:8000/v1
+	EmbeddingModel   string `yaml:"embedding_model"`    // 如 BAAI/bge-small-zh-v1.5
+	EmbeddingAPIKey  string `yaml:"embedding_api_key"`  // 可选
 }
 
 type ServerConfig struct {

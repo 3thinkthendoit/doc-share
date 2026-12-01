@@ -66,11 +66,20 @@ type llmConfigReq struct {
 	APIKey         string `json:"api_key"`
 	Model          string `json:"model"`
 	EmbeddingModel string `json:"embedding_model"` // 可选；填写后该配置作为默认时启用知识库 RAG
-	Temperature    string `json:"temperature"`
-	IsDefault      bool   `json:"is_default"`
+	// 向量服务独立地址 / Key（可选）：留空则与对话接口共用 BaseURL / API Key（存量行为）
+	EmbeddingBaseURL string `json:"embedding_base_url"`
+	EmbeddingAPIKey  string `json:"embedding_api_key"`
+	Temperature      string `json:"temperature"`
+	IsDefault        bool   `json:"is_default"`
 }
 
 func parseLLMConfigReq(req llmConfigReq, keepAPIKey string) (model.LLMConfig, string) {
+	row, errmsg := parseLLMConfigReqKeep(req, keepAPIKey, "")
+	return row, errmsg
+}
+
+// parseLLMConfigReqKeep 解析并校验表单；两个 Key 留空分别保留原值。
+func parseLLMConfigReqKeep(req llmConfigReq, keepAPIKey, keepEmbeddingAPIKey string) (model.LLMConfig, string) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		return model.LLMConfig{}, "请填写名称"
@@ -93,6 +102,17 @@ func parseLLMConfigReq(req llmConfigReq, keepAPIKey string) (model.LLMConfig, st
 	if len(emb) > 128 {
 		return model.LLMConfig{}, "向量模型名过长（≤128 字符）"
 	}
+	embBase := strings.TrimSpace(req.EmbeddingBaseURL)
+	if len(embBase) > 300 {
+		return model.LLMConfig{}, "向量接口地址过长（≤300 字符）"
+	}
+	embKey := strings.TrimSpace(req.EmbeddingAPIKey)
+	if embKey == "" {
+		embKey = keepEmbeddingAPIKey
+	}
+	if len(embKey) > 500 {
+		return model.LLMConfig{}, "向量 API Key 过长（≤500 字符）"
+	}
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
 		apiKey = keepAPIKey
@@ -109,13 +129,15 @@ func parseLLMConfigReq(req llmConfigReq, keepAPIKey string) (model.LLMConfig, st
 		temp = strconv.FormatFloat(t, 'f', -1, 64)
 	}
 	return model.LLMConfig{
-		Name:           name,
-		BaseURL:        baseURL,
-		APIKey:         apiKey,
-		Model:          modelName,
-		EmbeddingModel: emb,
-		Temperature:    temp,
-		IsDefault:      req.IsDefault,
+		Name:             name,
+		BaseURL:          baseURL,
+		APIKey:           apiKey,
+		Model:            modelName,
+		EmbeddingModel:   emb,
+		EmbeddingBaseURL: embBase,
+		EmbeddingAPIKey:  embKey,
+		Temperature:      temp,
+		IsDefault:        req.IsDefault,
 	}, ""
 }
 
@@ -176,7 +198,7 @@ func (a *App) UpdateLLMConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 		return
 	}
-	next, errmsg := parseLLMConfigReq(req, row.APIKey)
+	next, errmsg := parseLLMConfigReqKeep(req, row.APIKey, row.EmbeddingAPIKey)
 	if errmsg != "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errmsg})
 		return
@@ -197,6 +219,8 @@ func (a *App) UpdateLLMConfig(c *gin.Context) {
 		row.APIKey = next.APIKey
 		row.Model = next.Model
 		row.EmbeddingModel = next.EmbeddingModel
+		row.EmbeddingBaseURL = next.EmbeddingBaseURL
+		row.EmbeddingAPIKey = next.EmbeddingAPIKey
 		row.Temperature = next.Temperature
 		row.IsDefault = next.IsDefault
 		row.DefaultMark = model.LLMDefaultMark(next.IsDefault)
@@ -274,12 +298,14 @@ func (a *App) SetDefaultLLMConfig(c *gin.Context) {
 }
 
 type llmTestReq struct {
-	ID             uint   `json:"id"`
-	BaseURL        string `json:"base_url"`
-	APIKey         string `json:"api_key"`
-	Model          string `json:"model"`
-	EmbeddingModel string `json:"embedding_model"`
-	Temperature    string `json:"temperature"`
+	ID               uint   `json:"id"`
+	BaseURL          string `json:"base_url"`
+	APIKey           string `json:"api_key"`
+	Model            string `json:"model"`
+	EmbeddingModel   string `json:"embedding_model"`
+	EmbeddingBaseURL string `json:"embedding_base_url"`
+	EmbeddingAPIKey  string `json:"embedding_api_key"`
+	Temperature      string `json:"temperature"`
 }
 
 // assembleTestLLM 组装连通性测试配置。
@@ -335,13 +361,24 @@ func (a *App) TestLLMConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errmsg})
 		return
 	}
-	// 填写了向量模型：改为验证 /embeddings 可用（LLM 配置与向量模型共用同一接口地址与 Key）
+	// 填写了向量模型：改为验证 /embeddings 可用。
+	// 向量接口地址 / Key：表单值 > 该行已保存值 > 对话接口地址 / Key（存量行为）
 	if emb := strings.TrimSpace(req.EmbeddingModel); emb != "" {
 		if len(emb) > 128 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "向量模型名过长（≤128 字符）"})
 			return
 		}
-		vecs, err := cfg.Embed(c.Request.Context(), emb, []string{"连通性测试"})
+		embBase := strings.TrimSpace(req.EmbeddingBaseURL)
+		embKey := strings.TrimSpace(req.EmbeddingAPIKey)
+		if row != nil {
+			embBase = firstNonEmpty(embBase, row.EmbeddingBaseURL)
+			embKey = firstNonEmpty(embKey, row.EmbeddingAPIKey)
+		}
+		if len(embBase) > 300 || len(embKey) > 500 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "向量接口地址或 Key 过长"})
+			return
+		}
+		vecs, err := llm.EmbeddingConfig(cfg.BaseURL, cfg.APIKey, embBase, embKey).Embed(c.Request.Context(), emb, []string{"连通性测试"})
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return

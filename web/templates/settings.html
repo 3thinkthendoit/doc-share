@@ -364,6 +364,7 @@
               data-base-url="{{.BaseURL}}"
               data-model="{{.Model}}"
               data-embedding-model="{{.EmbeddingModel}}"
+              data-embedding-base-url="{{.EmbeddingBaseURL}}"
               data-temperature="{{.Temperature}}"
               data-default="{{if .IsDefault}}1{{else}}0{{end}}">
             <td>{{.Name}}</td>
@@ -429,6 +430,14 @@
         <label>{{$.T "set.llmEmbedding"}}
           <input type="text" name="embedding_model" maxlength="128" autocomplete="off" placeholder="text-embedding-3-small">
           <span class="muted" style="font-size:12px">{{$.T "set.llmEmbeddingHint"}}</span>
+        </label>
+        <label>{{$.T "set.llmEmbeddingBaseURL"}}
+          <input type="text" name="embedding_base_url" maxlength="300" placeholder="http://embed:8000/v1" autocomplete="off">
+          <span class="muted" style="font-size:12px">{{$.T "set.llmEmbeddingBaseURLHint"}}</span>
+        </label>
+        <label>{{$.T "set.llmEmbeddingAPIKey"}}
+          <input type="password" name="embedding_api_key" maxlength="500" autocomplete="new-password" placeholder="sk-...">
+          <span class="muted" style="font-size:12px" id="llmEmbeddingKeyTip" hidden>{{$.T "set.llmAPIKeyKeep"}}</span>
         </label>
         <label class="check" id="llmDefaultCheckWrap"><input type="checkbox" name="is_default"> {{$.T "set.llmSetDefault"}}</label>
       </div>
@@ -698,6 +707,7 @@
     var tbody = table && table.querySelector('tbody');
     var titleEl = document.getElementById('llmModalTitle');
     var keyTip = document.getElementById('llmKeyTip');
+    var embeddingKeyTip = document.getElementById('llmEmbeddingKeyTip');
     var defWrap = document.getElementById('llmDefaultCheckWrap');
     if (!modal || !llmForm || !tbody) return;
     // form.id / form.name 会被 HTMLFormElement 内建属性遮蔽，必须走 elements
@@ -805,6 +815,7 @@
           + ' data-base-url="' + attr(r.base_url) + '"'
           + ' data-model="' + attr(r.model) + '"'
           + ' data-embedding-model="' + attr(r.embedding_model || '') + '"'
+          + ' data-embedding-base-url="' + attr(r.embedding_base_url || '') + '"'
           + ' data-temperature="' + attr(r.temperature || '') + '"'
           + ' data-default="' + (def ? '1' : '0') + '">'
           + '<td>' + esc(r.name) + '</td>'
@@ -838,10 +849,13 @@
       f.api_key.value = '';
       f.model.value = row ? row.model : '';
       f.embedding_model.value = row && row.embedding_model ? row.embedding_model : '';
+      f.embedding_base_url.value = row && row.embedding_base_url ? row.embedding_base_url : '';
+      f.embedding_api_key.value = '';
       f.temperature.value = row && row.temperature ? row.temperature : '';
       f.is_default.checked = row ? !!row.is_default : false;
       titleEl.textContent = row ? UI.t('set.llmEdit') : UI.t('set.llmAdd');
       keyTip.hidden = !row;
+      if (embeddingKeyTip) embeddingKeyTip.hidden = !row;
       // 已是默认：隐藏「设为默认」勾选（保持默认不变）
       if (defWrap) defWrap.hidden = !!(row && row.is_default);
       UI.openModal(modal);
@@ -882,6 +896,7 @@
         base_url: tr.getAttribute('data-base-url') || '',
         model: tr.getAttribute('data-model') || '',
         embedding_model: tr.getAttribute('data-embedding-model') || '',
+        embedding_base_url: tr.getAttribute('data-embedding-base-url') || '',
         temperature: tr.getAttribute('data-temperature') || '',
         is_default: tr.getAttribute('data-default') === '1'
       };
@@ -969,6 +984,8 @@
           api_key: f.api_key.value,
           model: f.model.value.trim(),
           embedding_model: f.embedding_model.value.trim(),
+          embedding_base_url: f.embedding_base_url.value.trim(),
+          embedding_api_key: f.embedding_api_key.value,
           temperature: f.temperature.value.trim()
         };
         var res = await fetch('/console/api/llm-configs/test', {
@@ -1000,6 +1017,8 @@
         api_key: f.api_key.value,
         model: f.model.value.trim(),
         embedding_model: f.embedding_model.value.trim(),
+        embedding_base_url: f.embedding_base_url.value.trim(),
+        embedding_api_key: f.embedding_api_key.value,
         temperature: f.temperature.value.trim(),
         is_default: !!f.is_default.checked
       };

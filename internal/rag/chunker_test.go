@@ -109,6 +109,30 @@ func TestRRF(t *testing.T) {
 	}
 }
 
+// TestBestChunkPerDoc 向量腿融合前必须按文档去重：长文档占多块时只能以最佳块的名次投一票，
+// 否则累积多票会把真正最相关的单块文档挤出 top1（端到端实测复现）。
+func TestBestChunkPerDoc(t *testing.T) {
+	// 块级排序（距离升序）：长文档 8 占第 1/3/4 名，单块文档 123 排第 2
+	rows := []chunkRow{{DocumentID: 8, Score: 0.51}, {DocumentID: 123, Score: 0.67}, {DocumentID: 8, Score: 0.50}, {DocumentID: 8, Score: 0.49}}
+	ids, best := bestChunkPerDoc(rows)
+	if len(ids) != 2 || ids[0] != 8 || ids[1] != 123 {
+		t.Fatalf("应按首次出现去重且保持名次顺序: %v", ids)
+	}
+	// 融合结果：单块文档（向量第 2 + 全文第 1）应压过长文档（向量第 1）；不去重时长文档 8 得 3 票反而第一
+	merged := RRF([][]uint{ids, {123}}, 60, 5)
+	if merged[0] != 123 {
+		t.Fatalf("去重后单块文档应排第一: %v", merged)
+	}
+	// 对照：不去重（旧行为）时长文档靠多块累积票数胜出
+	if old := RRF([][]uint{{8, 123, 8, 8}, {123}}, 60, 5); old[0] != 8 {
+		t.Fatalf("对照用例应复现旧行为的长文档偏置: %v", old)
+	}
+	// 最佳块取片段：取分数最高者
+	if b := best[8]; b.Score != 0.51 {
+		t.Fatalf("应保留最高分块: %+v", b)
+	}
+}
+
 func TestSnippet(t *testing.T) {
 	s := Snippet("标题\n\n"+strings.Repeat("字", maxSnippet+50), "标题")
 	if strings.HasPrefix(s, "标题") {
