@@ -1312,6 +1312,7 @@
   "docs.me": "Me",
   "site.119": "Document templates: reusable starters shared within projects",
   "mcpdoc.tTpls": "Document template management: reusable document starters (markdown / mindmap / board / drawio) that can be bound to projects and categories and shared with project members",
+ "mcpdoc.tOwnerCompact": "Note: in docshare_list_docs / list_projects / list_categories / list_templates, each item's owner only contains id / username / nickname; use get_doc or another detail tool for the full owner object",
   "apidoc.gTemplates": "Templates",
   "ep.tplList": "List templates (own + bound to joined projects, by updated time desc, without content)",
   "ep.tTplList": "Template query",

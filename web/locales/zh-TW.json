@@ -1312,6 +1312,7 @@
   "docs.me": "我",
   "site.119": "文件範本：可重複使用的初始內容，專案內共用",
   "mcpdoc.tTpls": "文件範本管理：維護可重複使用的文件初始內容（markdown / 心智圖 / 畫板 / drawio），可綁定專案與分類，專案成員可共用",
+ "mcpdoc.tOwnerCompact": "說明：docshare_list_docs / list_projects / list_categories / list_templates 回傳的每條記錄裡，owner 僅含 id / username / nickname；需要完整屬主資訊請用 get_doc 等詳情工具",
   "apidoc.gTemplates": "範本",
   "ep.tplList": "取得範本列表（自己建立 + 綁定到參與專案的，按更新時間倒序，不含內容）",
   "ep.tTplList": "範本查詢",

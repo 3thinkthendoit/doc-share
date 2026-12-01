@@ -1313,6 +1313,7 @@
   "docs.me": "我",
   "site.119": "文档模板：可复用初始内容，项目内共用",
   "mcpdoc.tTpls": "文档模板管理：维护可复用的文档初始内容（markdown / 思维导图 / 画板 / drawio），可绑定项目与分类，项目成员可共用",
+ "mcpdoc.tOwnerCompact": "说明：docshare_list_docs / list_projects / list_categories / list_templates 返回的每条记录里，owner 仅含 id / username / nickname；需要完整属主信息请用 get_doc 等详情工具",
   "apidoc.gTemplates": "模板",
   "ep.tplList": "获取模板列表（自己创建 + 绑定到参与项目的，按更新时间倒序，不含内容）",
   "ep.tTplList": "模板查询",

@@ -58,6 +58,21 @@ function clean(obj) {
   return out;
 }
 
+// 列表类工具（list_docs / list_projects / list_categories / list_templates）只保留属主的身份字段：
+// 邮箱、手机号、角色、状态等每次列库都重复下发，占一条记录七成体积；详情类工具仍返回完整 owner。
+// 白名单而非黑名单，服务端以后给 owner 加字段也不会跟着膨胀；owner 为空 / 缺失的记录原样返回。
+function compactOwners(result) {
+  if (!result || typeof result !== 'object' || !Array.isArray(result.data)) return result;
+  return {
+    ...result,
+    data: result.data.map((item) => {
+      if (!item || typeof item !== 'object' || !item.owner || typeof item.owner !== 'object') return item;
+      const { id, username, nickname } = item.owner;
+      return { ...item, owner: { id, username, nickname } };
+    }),
+  };
+}
+
 async function apiCall(method, pathname, query, body, extraHeaders) {
   if (!cfg.appKey || !cfg.secret) {
     throw new Error('未配置密钥：请设置环境变量 DOC_SHARE_APP_KEY / DOC_SHARE_SECRET，或在 mcp/ 目录创建 mcp.config.json（参考 mcp/mcp.config.example.json）');
@@ -156,7 +171,7 @@ const TOOLS = [
       },
     },
     async run(args) {
-      return apiCall('GET', '/openapi/v1/docs', args);
+      return compactOwners(await apiCall('GET', '/openapi/v1/docs', args));
     },
   },
   {
@@ -378,7 +393,7 @@ const TOOLS = [
       },
     },
     async run(args) {
-      return apiCall('GET', '/openapi/v1/projects', args);
+      return compactOwners(await apiCall('GET', '/openapi/v1/projects', args));
     },
   },
   {
@@ -433,7 +448,7 @@ const TOOLS = [
       },
     },
     async run(args) {
-      return apiCall('GET', '/openapi/v1/categories', args);
+      return compactOwners(await apiCall('GET', '/openapi/v1/categories', args));
     },
   },
   {
@@ -486,7 +501,7 @@ const TOOLS = [
       },
     },
     async run(args) {
-      return apiCall('GET', '/openapi/v1/templates', args);
+      return compactOwners(await apiCall('GET', '/openapi/v1/templates', args));
     },
   },
   {
