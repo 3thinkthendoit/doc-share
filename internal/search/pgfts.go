@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync/atomic"
 
 	"gorm.io/gorm"
@@ -34,6 +35,14 @@ var errNotApplicable = errors.New("pgfts: 查询为空")
 
 func newPGFTS(db *gorm.DB) *pgFTS { return &pgFTS{db: db} }
 
+// pgQuoteIdent 以双引号包裹 PostgreSQL 标识符，内部引号翻倍；空串不会被包裹（调用方须自行判空）。
+func pgQuoteIdent(s string) string {
+	if s == "" {
+		return ""
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
 // Start 建列、触发器、GIN 索引并回填存量数据。应在后台 goroutine 中执行，不阻塞启动；
 // 任一步失败仅记录日志并保持未就绪（降级 LIKE）。
 func (f *pgFTS) Start() {
@@ -55,12 +64,18 @@ func (f *pgFTS) Ready() bool { return f != nil && f.ready.Load() }
 // init 幂等执行 DDL。CONCURRENTLY 建索引不阻塞写入，但要求不在事务内（db.Exec 为自动提交）。
 func (f *pgFTS) init() error {
 	// 配置由 initPostgres 以不带 schema 的名字创建，落在当时的 search_path（通常是 public），
-	// 不一定在 pg_catalog。用 regconfig 解析出限定名：与非限定名引用走同一套 search_path 规则，
-	// 触发器与查询必须引用同一个对象。不能按 cfgname 查 pg_ts_config——多 schema 同名时会取到错误的行。
-	var qualified string
-	if err := f.db.Raw("SELECT ?::regconfig::text", ftsConfig).Scan(&qualified).Error; err != nil {
+	// 不一定在 pg_catalog。先用 regconfig 解析 OID（与非限定名引用同一套 search_path 规则，
+	// 多 schema 同名不会取错行），再联 pg_namespace 取出 schema 拼限定名。
+	// 注意：触发器的 regconfig 实参在 INSERT 时才求值，必须 schema 限定，
+	// 否则报 22023 "text search configuration name must be schema-qualified"（regconfig::text 会因 search_path 命中而省略 schema，不可直接用）。
+	var schema string
+	if err := f.db.Raw(
+		"SELECT n.nspname FROM pg_ts_config c JOIN pg_namespace n ON n.oid = c.cfgnamespace WHERE c.oid = ?::regconfig",
+		ftsConfig,
+	).Scan(&schema).Error; err != nil || schema == "" {
 		return fmt.Errorf("text search configuration %q 不存在或不可解析（需 zhparser 扩展，由启动迁移创建）: %w", ftsConfig, err)
 	}
+	qualified := pgQuoteIdent(schema) + "." + pgQuoteIdent(ftsConfig)
 	steps := []string{
 		// 不进 AutoMigrate：MySQL / SQLite 没有 tsvector 类型
 		"ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_tsv tsvector",
