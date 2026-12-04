@@ -158,6 +158,14 @@ docSchema.properties.content.description += CANVAS_DOC;
 
 const TOOLS = [
   {
+    name: 'docshare_whoami',
+    description: '查询当前密钥（AppKey）对应的用户：id / username / nickname / role / status / app_key；不含邮箱与手机号。用于确认「我是谁」、排查权限问题',
+    schema: { type: 'object', properties: {} },
+    async run() {
+      return apiCall('GET', '/openapi/v1/me');
+    },
+  },
+  {
     name: 'docshare_list_docs',
     description: '列出/搜索 DocShare 文档（分页，不含正文），含 type 字段（markdown/mindmap/board/drawio/html），可按关键词全文搜索并按项目/分类过滤',
     schema: {

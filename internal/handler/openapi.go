@@ -167,8 +167,28 @@ func (a *App) RequireAppKey() gin.HandlerFunc {
 		a.DB.Model(&key).UpdateColumn("last_used_at", time.Now())
 		c.Set(middleware.ContextUser, &owner)
 		c.Set("viaOpenAPI", true) // handler 据此在 updated_via 中标记「开放平台更新」
+		c.Set(ctxOpenAppKey, appKey)
 		c.Next()
 	}
+}
+
+// ctxOpenAppKey 保存本次请求使用的 AppKey（公开标识，非密钥），供 /me 回显。
+const ctxOpenAppKey = "openAppKey"
+
+// OpenMe 返回当前 AppKey 对应的用户（GET /openapi/v1/me）。
+// 只给身份标识与站内角色，不含邮箱、手机号、头像等个人资料，与列表接口的精简口径一致。
+func (a *App) OpenMe(c *gin.Context) {
+	user := middleware.CurrentUser(c)
+	appKey, _ := c.Get(ctxOpenAppKey)
+	key, _ := appKey.(string)
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{
+		"id":       user.ID,
+		"username": user.Username,
+		"nickname": user.Nickname,
+		"role":     user.Role,
+		"status":   user.Status,
+		"app_key":  key,
+	}})
 }
 
 // ---------- openapi 专用查询接口（写接口直接复用后台 handler） ----------

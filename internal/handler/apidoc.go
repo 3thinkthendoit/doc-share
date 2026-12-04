@@ -52,6 +52,19 @@ const openAPIBase = "/openapi/v1"
 // 新增接口时同步维护此表即可，模板自动渲染。
 func openAPIGroups() []apiGroup {
 	return []apiGroup{
+		{GroupKey: "apidoc.gMe", Items: []apiEndpoint{
+			{Method: "GET", Path: openAPIBase + "/me", DescKey: "ep.me", LabelKey: "ep.tMe",
+				RespExample: `{
+  "data": {
+    "id": 3,
+    "username": "okgogogo",
+    "nickname": "我是一个动词",
+    "role": "viewer",
+    "status": 1,
+    "app_key": "ak_xxxxxxxx"
+  }
+}`},
+		}},
 		{GroupKey: "apidoc.gCats", Items: []apiEndpoint{
 			{Method: "GET", Path: openAPIBase + "/categories", DescKey: "ep.catList", LabelKey: "ep.tCatList",
 				RespExample: `{

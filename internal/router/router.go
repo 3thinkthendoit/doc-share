@@ -277,6 +277,8 @@ func New(app *handler.App, staticFS fs.FS) *gin.Engine {
 	// 开放平台：HMAC 签名认证，以密钥属主身份操作；写接口直接复用后台 handler，所有权校验天然生效
 	open := r.Group("/openapi/v1", app.RequireAppKey())
 	{
+		open.GET("/me", app.OpenMe)
+
 		open.GET("/categories", app.OpenListCategories)
 		open.POST("/categories", app.CreateCategory)
 		open.PUT("/categories/:id", app.UpdateCategory)
