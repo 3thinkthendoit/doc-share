@@ -18,6 +18,6 @@ project:
 
 # ---- 变更 ↔ 外部对象映射（skill 自动维护，勿手改）----
 links:
-  changes: {change-mcp-list-compact-owner: {work_item: 20, doc: 165}, add-openapi-whoami: {work_item: 21, doc: 166}}   # 例: add-email-login: {work_item: 351, doc: 8801}
+  changes: {change-mcp-list-compact-owner: {work_item: 20, doc: 165}, add-openapi-whoami: {work_item: 21, doc: 166}, add-mcp-replace-doc-from-file: {doc: 193}, fix-doc-content-nul: {doc: 194}}   # 例: add-email-login: {work_item: 351, doc: 8801}
   specs: {account-auth: {doc: 154}, admin-settings: {doc: 155}, ai-chat: {doc: 156}, canvas-and-html-docs: {doc: 157}, docs-management: {doc: 158}, mcp-server: {doc: 159}, openapi: {doc: 160}, projects-categories: {doc: 161}, search: {doc: 162}, sharing: {doc: 163}, templates: {doc: 164}}   # 例: auth: {doc: 8700}
   steering: {product: {doc: 151}, tech: {doc: 152}, structure: {doc: 153}}  （product / tech / structure）

@@ -16,6 +16,10 @@ Markdown 文档的编辑、导入、导出、回收站与并发保护，是平�
 - **WHEN** 用户请求 `DELETE /console/api/docs/:id` 且不是文档属主或管理员
 - **THEN** 返回 403 / 404，文档不变
 
+#### Scenario: 正文含 NUL 字符被拒绝
+- **WHEN** 创建或更新文档的请求中 `content` 含 NUL 字符（`\x00`），典型成因是 UTF-16 编码的文本被当作 UTF-8 提交
+- **THEN** 返回 400 与说明 NUL 原因及转为 UTF-8 的提示，不创建文档、不改变原正文与 `content_version`；未携带 `content` 的更新（只改标题或归属）不受影响
+
 ### Requirement: 内容乐观锁
 系统应在内容写入时校验 `base_version`（等于当前 `content_version`）；不匹配时拒绝写入并提示「覆盖」或「加载最新」，绝不静默覆盖；`force=true` 表示用户明确选择覆盖。
 
