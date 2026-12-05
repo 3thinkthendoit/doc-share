@@ -73,6 +73,22 @@ function compactOwners(result) {
   };
 }
 
+// 本地文件全量替换的大小上限：与服务端开放 API 请求体上限（2MB）对齐，超限在本地提前报错
+const REPLACE_BODY_MAX_BYTES = 2 * 1024 * 1024 - 4 * 1024; // 序列化后请求体上限（留 4KB 余量）
+const REPLACE_FILE_MAX_BYTES = 2 * 1024 * 1024 - 64 * 1024; // 文件大小粗筛，避免读入明显超限的文件
+
+// 全量替换后的响应精简：去掉回显的正文与属主全量字段，只留定位 / 版本信息，避免长文再次占满上下文
+function summarizeDocResult(res, sentContent) {
+  const d = res && typeof res === 'object' && res.data && typeof res.data === 'object' ? res.data : null;
+  if (!d) return res;
+  const out = {};
+  for (const k of ['id', 'title', 'type', 'version', 'content_version', 'project_id', 'category_id', 'slug', 'updated_at', 'updated_via']) {
+    if (d[k] !== undefined) out[k] = d[k];
+  }
+  out.content_length = typeof d.content === 'string' ? d.content.length : String(sentContent || '').length;
+  return { data: out };
+}
+
 async function apiCall(method, pathname, query, body, extraHeaders) {
   if (!cfg.appKey || !cfg.secret) {
     throw new Error('未配置密钥：请设置环境变量 DOC_SHARE_APP_KEY / DOC_SHARE_SECRET，或在 mcp/ 目录创建 mcp.config.json（参考 mcp/mcp.config.example.json）');
@@ -261,6 +277,54 @@ const TOOLS = [
         project_id: args.project_id, category_id: args.category_id,
       });
       return apiCall('PUT', `/openapi/v1/docs/${Number(args.id)}`, null, body);
+    },
+  },
+  {
+    name: 'docshare_replace_doc_from_file',
+    description:
+      '用 MCP 运行机器上的本地文件【全量替换】文档正文（markdown 正文 / mindmap·board 画布 JSON / drawio mxfile XML）。' +
+      '正文由 MCP 进程直接读文件，不经过模型输出，适合几十 KB 的长文档整体覆盖（update_doc 需把全文放进参数，长文会被截断）。' +
+      '可选 base_version（取自 docshare_get_doc 的 content_version）做乐观锁，不一致返回 409；可同时改 title / project_id / category_id。' +
+      '响应只返回元信息（id / version / content_version / content_length 等），不回显正文。html 类型不支持',
+    schema: {
+      type: 'object',
+      properties: {
+        id: { ...num, description: '文档 ID' },
+        file_path: { type: 'string', description: '本地文件绝对路径（MCP 运行机器上可读，UTF-8 文本，≤ 2MB）' },
+        base_version: { type: 'number', description: '可选：乐观锁，docshare_get_doc 返回的 content_version；不一致时拒绝覆盖' },
+        title: { type: 'string', description: '可选：同时修改标题' },
+        project_id: { type: 'number', description: '可选：所属项目 ID（0=未分组）' },
+        category_id: { type: 'number', description: '可选：所属分类 ID（0=未分类）' },
+      },
+      required: ['id', 'file_path'],
+    },
+    async run(args) {
+      const id = Number(args.id);
+      if (!Number.isInteger(id) || id <= 0) throw new Error('id 必须为正整数');
+      if (!args.file_path || !path.isAbsolute(String(args.file_path))) {
+        throw new Error('file_path 必须为本地文件绝对路径');
+      }
+      const stat = fs.statSync(args.file_path);
+      if (!stat.isFile()) throw new Error('file_path 不是文件: ' + args.file_path);
+      if (stat.size === 0) throw new Error('文件为空，拒绝用空内容覆盖文档');
+      if (stat.size > REPLACE_FILE_MAX_BYTES) {
+        throw new Error(`文件过大（${stat.size} 字节），上限 ${REPLACE_FILE_MAX_BYTES} 字节`);
+      }
+      // 去掉 UTF-8 BOM（Windows 编辑器常带），避免污染正文首行
+      const content = fs.readFileSync(args.file_path, 'utf8').replace(/^\uFEFF/, '');
+      const body = clean({
+        title: args.title, content,
+        base_version: args.base_version,
+        project_id: args.project_id, category_id: args.category_id,
+      });
+      // 服务端按序列化后的请求体限长（换行/引号转义会使体积大于文件），故以实际 JSON 字节数二次校验
+      const bodyBytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
+      if (bodyBytes > REPLACE_BODY_MAX_BYTES) {
+        throw new Error(`序列化后的请求体 ${bodyBytes} 字节，超过开放 API 上限 ${REPLACE_BODY_MAX_BYTES} 字节；请拆分文档`);
+      }
+      // project_id / category_id 允许显式传 0（清空），clean 会保留 0，仅剔除 undefined/null/''
+      const res = await apiCall('PUT', `/openapi/v1/docs/${id}`, null, body);
+      return summarizeDocResult(res, content);
     },
   },
   {
