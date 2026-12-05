@@ -592,6 +592,12 @@ type docReq struct {
 	Force       bool    `json:"force"`                          // true = 忽略版本冲突强制覆盖
 }
 
+// hasNUL 正文是否含 NUL 字节：PostgreSQL 的 text 列不接受 \x00，落库会得到笼统的 500；
+// 最常见成因是 UTF-16 编码的文本被当作 UTF-8 提交，在入口处明确拒绝并给出原因。
+func hasNUL(s string) bool {
+	return strings.IndexByte(s, 0) >= 0
+}
+
 // derivedDocVersion 业务版本号由系统派生（v1.0.N），规则集中在 model.DerivedVersion（与启动回填共用）。
 // 新文档为 v1.0.0，每次内容真实落库（控制台保存 / 分享页编辑 / 回滚 / 整站替换）自动 +1，
 // 不再接受手工填写；与内容写入同事务更新，保证版本与内容严格同步
@@ -656,6 +662,10 @@ func (a *App) CreateDoc(c *gin.Context) {
 	user := middleware.CurrentUser(c)
 	content := ""
 	if req.Content != nil {
+		if hasNUL(*req.Content) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errContentNUL})
+			return
+		}
 		content = *req.Content
 	}
 	doc := model.Document{
@@ -718,6 +728,10 @@ func (a *App) UpdateDoc(c *gin.Context) {
 	// 显式传值 = 整体覆盖。HTML 整站的内容（manifest）只经整站替换接口变更。
 	var newContent *string
 	if req.Content != nil {
+		if hasNUL(*req.Content) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errContentNUL})
+			return
+		}
 		if doc.Type == model.DocTypeHTML {
 			if *req.Content != doc.Content {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "HTML 整站文档不支持在线编辑内容，请使用整站替换"})

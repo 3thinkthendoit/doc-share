@@ -19,6 +19,7 @@ const (
 	errCatNotFound   = "分类不存在"
 	errProjNotFound  = "项目不存在"
 	errDocNotFound   = "文档不存在"
+	errContentNUL    = "内容含 NUL 字符（\\x00），无法保存；常见原因是文本为 UTF-16 编码，请转为 UTF-8 后重试"
 	errCreateFail    = "创建失败"
 	errUpdateFail    = "更新失败"
 	errDeleteFail    = "删除失败"

@@ -474,6 +474,7 @@ func openAPIErrors() []apiErrorGroup {
 			{400, errProjCatBad},
 			{400, errProjRefBad},
 			{400, errCatRefBad},
+			{400, errContentNUL},
 			{400, errCatDupCreate},
 			{400, errCatDupUpdate},
 			{400, errCatIDBad},
