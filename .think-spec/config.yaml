@@ -4,11 +4,11 @@ version: 1
 # ---- 项目绑定（think-spec-init 时写入；skill 发现缺项会提示补全）----
 project:
   name: doc-share
-  # 生产 tpad 里没有 doc-share 专属项目；本次为流程联调，绑定到「TEST 测试项目」
-  tpad_project_id: 2
+  # 绑定到 tpad「DocShare文档」项目（DOC_SHARE）。links 里 work_item 20/21 是早期联调建在项目 2 的，保留不动
+  tpad_project_id: 6
   # agile(requirement): 待评估→待开发→开发中→待测试→测试中→已完成
   tpad_states: {confirmed: ready, in_progress: in_progress, done: done}
-  tpad_user_id: 1
+  tpad_user_id: 15
   docshare_project_id: 14
   docshare_categories:
     spec: 10
@@ -18,6 +18,6 @@ project:
 
 # ---- 变更 ↔ 外部对象映射（skill 自动维护，勿手改）----
 links:
-  changes: {change-mcp-list-compact-owner: {work_item: 20, doc: 165}, add-openapi-whoami: {work_item: 21, doc: 166}, add-mcp-replace-doc-from-file: {doc: 193}, fix-doc-content-nul: {doc: 194}}   # 例: add-email-login: {work_item: 351, doc: 8801}
+  changes: {change-mcp-list-compact-owner: {work_item: 20, doc: 165}, add-openapi-whoami: {work_item: 21, doc: 166}, add-mcp-replace-doc-from-file: {doc: 193, work_item: 29}, fix-doc-content-nul: {doc: 194, work_item: 30}}   # 例: add-email-login: {work_item: 351, doc: 8801}
   specs: {account-auth: {doc: 154}, admin-settings: {doc: 155}, ai-chat: {doc: 156}, canvas-and-html-docs: {doc: 157}, docs-management: {doc: 158}, mcp-server: {doc: 159}, openapi: {doc: 160}, projects-categories: {doc: 161}, search: {doc: 162}, sharing: {doc: 163}, templates: {doc: 164}}   # 例: auth: {doc: 8700}
   steering: {product: {doc: 151}, tech: {doc: 152}, structure: {doc: 153}}  （product / tech / structure）
